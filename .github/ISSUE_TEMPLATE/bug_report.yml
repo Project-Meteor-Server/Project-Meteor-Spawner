@@ -1,0 +1,108 @@
+name: Bug report
+description: Something in Meteor Spawner is broken or not working as it should.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting. Please [search open issues](../issues) first in case someone already has.
+
+        **Security problem?** Don't open an issue. Contact the maintainers privately.
+
+        **Never attach game files** (models, textures, maps, anything from the FINAL FANTASY XIV folder).
+        Screenshots of the app are fine.
+
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened?
+      description: What went wrong, and what did you expect instead?
+      placeholder: I closed a region and it vanished. I expected it to be trimmed to the walkable ground.
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to make it happen again
+      description: As few steps as you can. If you don't know, say what you were doing when it happened.
+      placeholder: |
+        1. Open Central Thanalan
+        2. Pick an actor class and press R
+        3. Click four points on the slope by the gate, then Enter
+    validations:
+      required: true
+
+  - type: dropdown
+    id: frequency
+    attributes:
+      label: How often does it happen?
+      options:
+        - Every time
+        - Sometimes
+        - Only once so far
+    validations:
+      required: true
+
+  - type: dropdown
+    id: os
+    attributes:
+      label: Operating system
+      options:
+        - macOS
+        - Windows
+        - Linux
+    validations:
+      required: true
+
+  - type: input
+    id: os-version
+    attributes:
+      label: OS version
+      description: On Linux, also say your desktop and whether you use Wayland or X11.
+      placeholder: "macOS 15.2 on Apple silicon / Windows 11 24H2 / Ubuntu 24.04, GNOME, Wayland"
+    validations:
+      required: true
+
+  - type: input
+    id: gpu
+    attributes:
+      label: Graphics card
+      description: The app draws with the graphics card, so drawing problems often depend on it.
+      placeholder: "Apple M2 / NVIDIA RTX 3060, driver 566.36 / Intel UHD 620"
+    validations:
+      required: true
+
+  - type: input
+    id: app-version
+    attributes:
+      label: Meteor Spawner version
+      description: If you built it yourself, paste the commit (`git rev-parse --short HEAD`).
+      placeholder: "0.1.0"
+    validations:
+      required: true
+
+  - type: input
+    id: zone
+    attributes:
+      label: Zone
+      description: The zone you had open, if the problem happens in one.
+      placeholder: "Central Thanalan"
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      description: |
+        Optional, but often the fastest way to find the problem. Run Meteor Spawner from a terminal, make the
+        bug happen, then paste what it printed.
+
+        Logs can include folder paths from your machine. Look them over and remove anything you don't want
+        public.
+      render: text
+
+  - type: textarea
+    id: extra
+    attributes:
+      label: Anything else?
+      description: Screenshots, screen recordings, the region file, or anything you think might help.

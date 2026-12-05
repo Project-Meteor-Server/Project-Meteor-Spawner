@@ -1,0 +1,751 @@
+// The editor: what is open, what is selected, and every change that can be made to it.
+
+mod dialogs;
+mod panels;
+mod scene;
+mod viewport;
+
+use crate::camera::Camera;
+use crate::data::{ActorClass, Catalog, Zone};
+use crate::gfx::{Fill, Gfx};
+use crate::ground::{self, Ground};
+use crate::regions::{centroid, Doc, Region};
+use crate::settings::{self, Settings};
+use crate::theme;
+use eframe::egui_wgpu::RenderState;
+use egui::{Align2, CornerRadius, Key, Margin, Rect, RichText, Stroke, Ui};
+use glam::Vec3;
+use serde::{Deserialize, Serialize};
+use std::collections::{HashMap, HashSet};
+use std::path::Path;
+use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::Arc;
+
+const HANDLE_PX: f32 = 10.0;
+const UNDO_STEPS: usize = 100;
+// The biggest zone's collision file is under 100 MB and region files are under 1 MB.
+const MAX_COLLISION_BYTES: u64 = 1 << 30;
+const MAX_REGION_BYTES: u64 = 64 << 20;
+const MOD: &str = if cfg!(target_os = "macos") {
+    "Cmd+"
+} else {
+    "Ctrl+"
+};
+
+// What the app remembers between runs besides its folders.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
+#[serde(default)]
+struct Prefs {
+    zone: u32,
+    legacy: bool,
+    speed: f32,
+}
+
+impl Default for Prefs {
+    fn default() -> Self {
+        Prefs {
+            zone: 0,
+            legacy: false,
+            speed: 25.0,
+        }
+    }
+}
+
+impl Prefs {
+    fn file() -> std::path::PathBuf {
+        settings::file().with_file_name("state.json")
+    }
+
+    fn load() -> Prefs {
+        std::fs::read_to_string(Self::file())
+            .ok()
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default()
+    }
+
+    // Best effort: losing the last zone or fly speed is not worth an error on screen.
+    fn save(&self) {
+        let file = Self::file();
+        if let Some(dir) = file.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        if let Ok(json) = serde_json::to_string_pretty(self) {
+            let _ = std::fs::write(file, json);
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Tool {
+    Select,
+    Draw,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum LeftTab {
+    Regions,
+    Classes,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Scope {
+    Pools,
+    Nm,
+    All,
+}
+
+enum Drag {
+    Vertex { id: String, index: usize },
+    Move { id: String, last: [f64; 2] },
+}
+
+// Something to do once the person has agreed to lose unsaved changes.
+#[derive(Clone)]
+enum Pending {
+    Zone(u32),
+    Quit,
+    SaveSettings(Settings),
+}
+
+struct Confirm {
+    title: &'static str,
+    body: String,
+    action: &'static str,
+    then: Pending,
+}
+
+// A region laid on the ground, kept until its outline or heights change.
+struct Draped {
+    polygon: Vec<[f64; 2]>,
+    band: Option<[f64; 2]>,
+    fill: Option<Fill>,
+    outline: Vec<[f32; 3]>,
+}
+
+struct Loaded {
+    zone: u32,
+    result: Result<(Ground, Doc), String>,
+}
+
+struct Label {
+    text: String,
+    pos: Vec3,
+    kind: LabelKind,
+    range: f32,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum LabelKind {
+    Plain,
+    Selected,
+    Nm,
+    Legacy,
+    LegacyOwn,
+}
+
+pub struct App {
+    rs: RenderState,
+    catalog: Catalog,
+    settings: Settings,
+    prefs: Prefs,
+    saved_prefs: Prefs,
+
+    zone_id: u32,
+    loading: Option<(u32, String)>,
+    tx: Sender<Loaded>,
+    rx: Receiver<Loaded>,
+    ground: Option<Arc<Ground>>,
+    doc: Option<Doc>,
+    dirty: bool,
+    history: Vec<Doc>,
+    selected: Option<String>,
+    class_id: Option<u32>,
+    tool: Tool,
+    draft: Vec<Vec3>,
+    hover: Option<Vec3>,
+    drag: Option<Drag>,
+    // The region whose fields are being typed in, so the whole run is one undo step.
+    editing: Option<String>,
+    left_tab: LeftTab,
+    class_filter: String,
+    class_scope: Scope,
+    status: String,
+    camera: Camera,
+    labels: Vec<Label>,
+    draped: HashMap<String, Draped>,
+    // Keys macOS never reported as released, because Cmd was down when they went up.
+    stuck_keys: HashSet<Key>,
+    scene_stale: bool,
+    confirm: Option<Confirm>,
+    settings_draft: Option<Settings>,
+    settings_error: String,
+    quitting: bool,
+}
+
+impl App {
+    pub fn new(cc: &eframe::CreationContext<'_>) -> Result<App, String> {
+        theme::install(&cc.egui_ctx);
+        let rs = cc
+            .wgpu_render_state
+            .clone()
+            .ok_or("This computer has no graphics adapter the app can draw with.")?;
+        let gfx = Gfx::new(&rs.device, rs.target_format);
+        rs.renderer.write().callback_resources.insert(gfx);
+
+        let catalog = Catalog::load();
+        let settings = settings::load();
+        let prefs = Prefs::load();
+        let zone_id = if catalog.zone(prefs.zone).is_some() {
+            prefs.zone
+        } else {
+            catalog.zones.first().map_or(0, |z| z.id)
+        };
+        let (tx, rx) = channel();
+        let mut camera = Camera::default();
+        camera.speed = prefs
+            .speed
+            .clamp(crate::camera::SPEED_MIN, crate::camera::SPEED_MAX);
+        let mut app = App {
+            rs,
+            catalog,
+            settings_draft: (!settings.missing().is_empty()).then(|| settings.clone()),
+            settings,
+            saved_prefs: prefs.clone(),
+            prefs,
+            zone_id,
+            loading: None,
+            tx,
+            rx,
+            ground: None,
+            doc: None,
+            dirty: false,
+            history: Vec::new(),
+            selected: None,
+            class_id: None,
+            tool: Tool::Select,
+            draft: Vec::new(),
+            hover: None,
+            drag: None,
+            editing: None,
+            left_tab: LeftTab::Regions,
+            class_filter: String::new(),
+            class_scope: Scope::Pools,
+            status: String::new(),
+            camera,
+            labels: Vec::new(),
+            draped: HashMap::new(),
+            stuck_keys: HashSet::new(),
+            scene_stale: true,
+            confirm: None,
+            settings_error: String::new(),
+            quitting: false,
+        };
+        app.load_zone(&cc.egui_ctx);
+        Ok(app)
+    }
+
+    fn with_gfx(&self, f: impl FnOnce(&mut Gfx)) {
+        if let Some(gfx) = self.rs.renderer.write().callback_resources.get_mut::<Gfx>() {
+            f(gfx);
+        }
+    }
+
+    fn zone(&self) -> Option<&Zone> {
+        self.catalog.zone(self.zone_id)
+    }
+
+    fn selected_region(&self) -> Option<&Region> {
+        let id = self.selected.as_deref()?;
+        self.doc.as_ref()?.regions.iter().find(|r| r.id == id)
+    }
+
+    fn picked_class(&self) -> Option<&ActorClass> {
+        self.catalog.class(self.class_id?)
+    }
+
+    // ---- Zone load ----
+
+    fn load_zone(&mut self, ctx: &egui::Context) {
+        self.ground = None;
+        self.doc = None;
+        self.dirty = false;
+        self.history.clear();
+        self.selected = None;
+        self.draft.clear();
+        self.hover = None;
+        self.drag = None;
+        self.editing = None;
+        self.labels.clear();
+        self.draped.clear();
+        self.scene_stale = true;
+        self.with_gfx(|g| g.set_terrain(&self.rs.device, None));
+        let Some(zone) = self.zone().cloned() else {
+            return;
+        };
+        self.prefs.zone = zone.id;
+        if self.settings.collision_dir.is_empty() {
+            self.status = "Set the collision folder in Settings to load a zone".into();
+            return;
+        }
+        let mesh = zone.mesh.clone().unwrap_or_default();
+        self.loading = Some((zone.id, format!("Loading {}", zone.title())));
+        let collision = Path::new(&self.settings.collision_dir).join(&mesh);
+        let regions = (!self.settings.regions_dir.is_empty())
+            .then(|| Path::new(&self.settings.regions_dir).join(zone.region_file()));
+        let (tx, ctx) = (self.tx.clone(), ctx.clone());
+        std::thread::spawn(move || {
+            let result = (|| {
+                let bytes = read_capped(&collision, MAX_COLLISION_BYTES)?;
+                let (positions, indices) = ground::parse_obj(&bytes)?;
+                drop(bytes);
+                if indices.is_empty() {
+                    return Err(format!("{mesh} has no triangles"));
+                }
+                let doc = match regions.filter(|file| file.exists()) {
+                    Some(file) => Doc::parse(&read_capped(&file, MAX_REGION_BYTES)?)
+                        .map_err(|e| format!("{}: {e}", zone.region_file()))?,
+                    None => Doc::empty(zone.id, &zone.name),
+                };
+                Ok((Ground::new(positions, indices), doc))
+            })();
+            let _ = tx.send(Loaded {
+                zone: zone.id,
+                result,
+            });
+            ctx.request_repaint();
+        });
+    }
+
+    fn poll_loader(&mut self) {
+        while let Ok(loaded) = self.rx.try_recv() {
+            if loaded.zone != self.zone_id {
+                continue;
+            }
+            self.loading = None;
+            match loaded.result {
+                Ok((ground, doc)) => {
+                    self.with_gfx(|g| {
+                        g.set_terrain(&self.rs.device, Some((&ground.positions, &ground.indices)));
+                    });
+                    if let Some(first) = doc.regions.first() {
+                        let c = centroid(&first.points());
+                        let y = ground
+                            .height_at(c[0] as f32, c[1] as f32, first.y_hint().map(|y| y as f32))
+                            .unwrap_or(0.0);
+                        self.camera
+                            .look_at(Vec3::new(c[0] as f32, y, c[1] as f32), 90.0);
+                    } else {
+                        let (min, max) = (Vec3::from(ground.min), Vec3::from(ground.max));
+                        self.camera.look_at(
+                            Vec3::new(
+                                f32::midpoint(min.x, max.x),
+                                max.y,
+                                f32::midpoint(min.z, max.z),
+                            ),
+                            (max.x - min.x).max(max.z - min.z) * 0.4,
+                        );
+                    }
+                    let name = self.zone().map(|z| z.name.clone()).unwrap_or_default();
+                    self.status = format!("{name}: {} regions", doc.regions.len());
+                    self.ground = Some(Arc::new(ground));
+                    self.doc = Some(doc);
+                }
+                Err(e) => self.status = format!("Zone load failed: {e}"),
+            }
+            self.scene_stale = true;
+        }
+    }
+
+    // ---- Editing ----
+
+    fn touch(&mut self) {
+        self.dirty = true;
+        self.scene_stale = true;
+    }
+
+    fn record(&mut self) {
+        self.editing = None;
+        if let Some(doc) = &self.doc {
+            if self.history.len() >= UNDO_STEPS {
+                self.history.remove(0);
+            }
+            self.history.push(doc.clone());
+        }
+    }
+
+    fn edit_region(&mut self, id: &str, record: bool, f: impl FnOnce(&mut Region)) {
+        if record {
+            self.record();
+        }
+        if let Some(r) = self
+            .doc
+            .as_mut()
+            .and_then(|d| d.regions.iter_mut().find(|r| r.id == id))
+        {
+            f(r);
+            self.touch();
+        }
+    }
+
+    fn undo(&mut self) {
+        if let Some(doc) = self.history.pop() {
+            self.editing = None;
+            self.doc = Some(doc);
+            self.touch();
+        }
+    }
+
+    fn save(&mut self) {
+        let (Some(doc), Some(zone)) = (&self.doc, self.zone()) else {
+            return;
+        };
+        if self.settings.regions_dir.is_empty() {
+            self.status = "Set the regions folder in Settings first".into();
+            return;
+        }
+        let dir = Path::new(&self.settings.regions_dir);
+        let path = dir.join(zone.region_file());
+        let issues: Vec<String> = doc
+            .regions
+            .iter()
+            .flat_map(|r| {
+                r.issues()
+                    .into_iter()
+                    .map(move |i| format!("{}: {i}", r.name))
+            })
+            .collect();
+        match std::fs::create_dir_all(dir).and_then(|()| std::fs::write(&path, doc.to_json())) {
+            Ok(()) => {
+                self.dirty = false;
+                self.status = match issues.first() {
+                    Some(first) => format!(
+                        "Saved {}; {} warning(s): {first}",
+                        path.display(),
+                        issues.len()
+                    ),
+                    None => format!("Saved {}", path.display()),
+                };
+            }
+            Err(e) => self.status = format!("Save failed: {e}"),
+        }
+    }
+
+    fn finish_draft(&mut self) {
+        if self.draft.len() < 3 {
+            self.status = "A region needs at least 3 points".into();
+            return;
+        }
+        let Some(class) = self.picked_class().cloned() else {
+            self.status = "Pick an actor class first (Actor classes tab)".into();
+            return;
+        };
+        let ys = self.draft.iter().map(|p| f64::from(p.y));
+        let y_range = [
+            ys.clone().fold(f64::INFINITY, f64::min),
+            ys.fold(f64::NEG_INFINITY, f64::max),
+        ];
+        let polygon = self
+            .draft
+            .iter()
+            .map(|p| [f64::from(p.x), f64::from(p.z)])
+            .collect();
+        let millis = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_millis());
+        let count = self.doc.as_ref().map_or(0, |d| d.regions.len());
+        let region = Region::new(
+            format!("r{millis:x}{count:x}"),
+            &class.name,
+            class.id,
+            class.pools.first().copied(),
+            polygon,
+            y_range,
+        );
+        self.record();
+        self.status = format!("Added {} region", region.name);
+        self.selected = Some(region.id.clone());
+        if let Some(doc) = &mut self.doc {
+            doc.regions.push(region);
+        }
+        self.draft.clear();
+        self.tool = Tool::Select;
+        self.touch();
+    }
+
+    fn delete_region(&mut self, id: &str) {
+        self.record();
+        if let Some(doc) = &mut self.doc {
+            doc.regions.retain(|r| r.id != id);
+        }
+        self.selected = None;
+        self.touch();
+    }
+
+    fn frame_region(&mut self, id: &str) {
+        let (Some(ground), Some(doc)) = (&self.ground, &self.doc) else {
+            return;
+        };
+        let Some(r) = doc.regions.iter().find(|r| r.id == id) else {
+            return;
+        };
+        let poly = r.points();
+        if poly.is_empty() {
+            return;
+        }
+        let c = centroid(&poly);
+        let radius = poly
+            .iter()
+            .map(|p| (p[0] - c[0]).hypot(p[1] - c[1]))
+            .fold(0.0, f64::max) as f32;
+        let hint = r.y_hint().map(|y| y as f32);
+        let y = ground
+            .height_at(c[0] as f32, c[1] as f32, hint)
+            .or(hint)
+            .unwrap_or(0.0);
+        self.camera.look_at(
+            Vec3::new(c[0] as f32, y, c[1] as f32),
+            (radius * 2.2).max(40.0),
+        );
+    }
+
+    fn select(&mut self, id: Option<String>) {
+        if self.selected != id {
+            self.editing = None;
+            self.selected = id;
+            self.scene_stale = true;
+        }
+    }
+
+    fn ask_zone(&mut self, ctx: &egui::Context, id: u32) {
+        if id == self.zone_id {
+            return;
+        }
+        if self.dirty {
+            let name = self
+                .zone()
+                .map(|z| z.title().to_owned())
+                .unwrap_or_default();
+            self.confirm = Some(Confirm {
+                title: "Discard unsaved changes?",
+                body: format!("{name}'s regions have changes that aren't saved."),
+                action: "Discard",
+                then: Pending::Zone(id),
+            });
+        } else {
+            self.zone_id = id;
+            self.load_zone(ctx);
+        }
+    }
+
+    fn run(&mut self, ctx: &egui::Context, pending: Pending) {
+        match pending {
+            Pending::Zone(id) => {
+                self.zone_id = id;
+                self.load_zone(ctx);
+            }
+            Pending::Quit => {
+                self.quitting = true;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+            Pending::SaveSettings(draft) => self.apply_settings(ctx, draft),
+        }
+    }
+
+    fn apply_settings(&mut self, ctx: &egui::Context, draft: Settings) {
+        match settings::save(draft) {
+            Ok(next) => {
+                self.settings_draft = None;
+                self.settings_error.clear();
+                if next != self.settings {
+                    self.settings = next;
+                    self.load_zone(ctx);
+                }
+            }
+            Err(e) => self.settings_error = e,
+        }
+    }
+
+    fn shortcuts(&mut self, ctx: &egui::Context) {
+        if self.confirm.is_some() || self.settings_draft.is_some() {
+            return;
+        }
+        let typing = ctx.text_edit_focused();
+        let (save, undo, enter, escape, backspace, f, r) = ctx.input(|i| {
+            let plain = !i.modifiers.command && !i.modifiers.ctrl;
+            // A held key repeats; only the first press should toggle a tool.
+            let tapped = |key: Key| {
+                i.events.iter().any(|e| match e {
+                    egui::Event::Key {
+                        key: k,
+                        pressed: true,
+                        repeat: false,
+                        ..
+                    } => *k == key,
+                    _ => false,
+                })
+            };
+            (
+                i.modifiers.command && tapped(Key::S),
+                i.modifiers.command && i.key_pressed(Key::Z),
+                tapped(Key::Enter),
+                tapped(Key::Escape),
+                i.key_pressed(Key::Backspace),
+                plain && tapped(Key::F),
+                plain && tapped(Key::R),
+            )
+        });
+        if save {
+            self.save();
+        }
+        if typing {
+            return;
+        }
+        if undo {
+            self.undo();
+        }
+        if enter && self.tool == Tool::Draw {
+            self.finish_draft();
+        } else if escape {
+            if !self.draft.is_empty() {
+                self.draft.clear();
+                self.scene_stale = true;
+            } else if self.tool == Tool::Draw {
+                self.set_tool(Tool::Select);
+            } else {
+                self.select(None);
+            }
+        } else if backspace && self.tool == Tool::Draw && self.draft.pop().is_some() {
+            self.scene_stale = true;
+        } else if f {
+            if let Some(id) = self.selected.clone() {
+                self.frame_region(&id);
+            }
+        } else if r && (self.tool == Tool::Draw || self.class_id.is_some()) {
+            self.set_tool(if self.tool == Tool::Draw {
+                Tool::Select
+            } else {
+                Tool::Draw
+            });
+        }
+    }
+}
+
+fn read_capped(path: &Path, max: u64) -> Result<Vec<u8>, String> {
+    let name = path.display();
+    let size = std::fs::metadata(path)
+        .map_err(|e| format!("{name}: {e}"))?
+        .len();
+    if size > max {
+        return Err(format!("{name} is too big to be what it should be"));
+    }
+    std::fs::read(path).map_err(|e| format!("{name}: {e}"))
+}
+
+fn floating() -> egui::Frame {
+    egui::Frame::new()
+        .fill(theme::SURFACE_2)
+        .stroke(Stroke::new(1.0, theme::LINE_STRONG))
+        .corner_radius(CornerRadius::same(8))
+        .shadow(egui::Shadow {
+            offset: [0, 8],
+            blur: 24,
+            spread: 0,
+            color: theme::SHADOW,
+        })
+}
+
+fn loading_card(ui: &mut Ui, rect: Rect, title: &str) {
+    ui.painter().rect_filled(rect, 0.0, theme::SCRIM);
+    egui::Area::new(ui.scope_id().with("loading"))
+        .order(egui::Order::Foreground)
+        .pivot(Align2::CENTER_CENTER)
+        .fixed_pos(rect.center())
+        .show(ui.ctx(), |ui| {
+            floating()
+                .inner_margin(Margin::symmetric(20, 16))
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.add(egui::Spinner::new().size(18.0).color(theme::ACCENT));
+                        ui.add_space(6.0);
+                        ui.label(RichText::new(title).color(theme::TEXT_STRONG));
+                    });
+                });
+        });
+}
+
+impl eframe::App for App {
+    fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
+        self.poll_loader();
+
+        if ctx.input(|i| i.viewport().close_requested()) && self.dirty && !self.quitting {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.confirm = Some(Confirm {
+                title: "Quit without saving?",
+                body: "This zone's regions have changes that aren't saved.".into(),
+                action: "Quit",
+                then: Pending::Quit,
+            });
+        }
+
+        if self.settings_draft.is_some() {
+            self.settings_page(ui);
+        } else {
+            self.shortcuts(&ctx);
+            let bar = |fill| egui::Frame::new().fill(fill);
+            egui::Panel::top("header")
+                .exact_size(theme::HEADER_H)
+                .frame(bar(theme::SURFACE_1))
+                .show(ui, |ui| {
+                    self.header(ui);
+                    ui.painter().hline(
+                        ui.max_rect().x_range(),
+                        ui.max_rect().bottom(),
+                        Stroke::new(1.0, theme::LINE),
+                    );
+                });
+            egui::Panel::bottom("status")
+                .exact_size(26.0)
+                .frame(bar(theme::SURFACE_1))
+                .show(ui, |ui| {
+                    ui.painter().hline(
+                        ui.max_rect().x_range(),
+                        ui.max_rect().top(),
+                        Stroke::new(1.0, theme::LINE),
+                    );
+                    self.statusbar(ui);
+                });
+            egui::Panel::left("left")
+                .exact_size(272.0)
+                .resizable(false)
+                .frame(bar(theme::SURFACE_1))
+                .show(ui, |ui| {
+                    ui.painter().vline(
+                        ui.max_rect().right(),
+                        ui.max_rect().y_range(),
+                        Stroke::new(1.0, theme::LINE),
+                    );
+                    self.left_panel(ui);
+                });
+            egui::Panel::right("right")
+                .exact_size(300.0)
+                .resizable(false)
+                .frame(bar(theme::SURFACE_1))
+                .show(ui, |ui| {
+                    ui.painter().vline(
+                        ui.max_rect().left(),
+                        ui.max_rect().y_range(),
+                        Stroke::new(1.0, theme::LINE),
+                    );
+                    self.right_panel(ui);
+                });
+            egui::CentralPanel::no_frame().show(ui, |ui| self.viewport(ui));
+        }
+        self.confirm_dialog(&ctx);
+
+        if self.prefs != self.saved_prefs && !ctx.input(|i| i.pointer.any_down()) {
+            self.prefs.save();
+            self.saved_prefs = self.prefs.clone();
+        }
+    }
+}

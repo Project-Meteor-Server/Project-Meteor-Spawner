@@ -1,0 +1,40 @@
+name: Enhancement request
+description: Suggest a new feature or a change to how something works.
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Please [search open issues](../issues) first. If someone has asked already, add a 👍 or a comment there
+        instead.
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: What do you want to do?
+      description: The problem or need, not the solution yet. Who runs into it, and when?
+      placeholder: When I place the same pack of monsters in several spots, I have to set up every region again by hand.
+    validations:
+      required: true
+
+  - type: textarea
+    id: idea
+    attributes:
+      label: What would help?
+      description: Your idea for solving it. A rough description or a sketch is fine.
+      placeholder: Let me copy a region and paste it somewhere else with its settings.
+    validations:
+      required: true
+
+  - type: textarea
+    id: extra
+    attributes:
+      label: Anything else?
+      description: Other ways you've tried, how other apps handle it, mockups or screenshots.
+
+  - type: checkboxes
+    id: contribute
+    attributes:
+      label: Contributing
+      options:
+        - label: I'd like to work on this myself.
