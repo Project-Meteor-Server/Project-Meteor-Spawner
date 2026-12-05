@@ -1,57 +1,206 @@
+<p align="center">
+  <img src="docs/images/banner.jpg" alt="A meteor drawn in thin lines over a contour map, with one region outlined on the ground" width="100%">
+</p>
+
 # Meteor Spawner
 
-A desktop editor for where monsters spawn in a FINAL FANTASY XIV 1.x (1.23b) zone. It draws the zone's
-collision mesh, lets you outline spawn regions on the ground, and writes the region files
-Project Meteor loads from `Data/spawn_regions`.
+[![CI](https://github.com/Project-Meteor-Server/Project-Meteor-Spawner/actions/workflows/ci.yml/badge.svg)](https://github.com/Project-Meteor-Server/Project-Meteor-Spawner/actions/workflows/ci.yml)
+[![License: GPL v3 only](https://img.shields.io/badge/license-GPL--3.0--only-blue.svg)](LICENSE)
+[![Rust 1.95+](https://img.shields.io/badge/rust-1.95%2B-orange.svg)](https://www.rust-lang.org)
+[![Platforms](https://img.shields.io/badge/platforms-macOS%20%7C%20Windows%20%7C%20Linux-lightgrey.svg)](#what-you-need)
+[![Release](https://img.shields.io/github/v/release/Project-Meteor-Server/Project-Meteor-Spawner)](https://github.com/Project-Meteor-Server/Project-Meteor-Spawner/releases)
 
-It is one native program (Rust, `egui`, `wgpu`). No browser engine, no network access.
+A desktop editor for where monsters spawn in FINAL FANTASY XIV 1.x (1.23b).
 
-## Run it
+Open a zone, fly around it, outline spawn regions on the ground and save. The app writes the region files
+[Project Meteor](https://github.com/Project-Meteor-Server) loads from `Data/spawn_regions`, so what you draw is
+what the server spawns.
 
-You need Rust 1.95 or newer.
+- **Native.** One Rust program built on `egui` and `wgpu`. No browser engine, no runtime to install.
+- **Small.** The release binary is under 6 MB. With a large zone open it uses about 145 MB of memory, and an
+  idle window uses no CPU.
+- **Offline.** It makes no network requests.
+- **Careful with your files.** It reads only the folders you give it and writes only region files. It never
+  writes to the game folder.
+- **Everywhere.** macOS, Windows and Linux, on x86-64 and arm64.
+
+## Contents
+
+- [What you need](#what-you-need)
+- [Build and run](#build-and-run)
+- [First start](#first-start)
+- [Using it](#using-it)
+- [Region files](#region-files)
+- [What is not done yet](#what-is-not-done-yet)
+- [Contributing](#contributing)
+- [Credits](#credits)
+- [License](#license)
+
+## What you need
+
+- **Rust 1.95 or newer.**
+- **Your own copy of FINAL FANTASY XIV 1.23b.** The app ships no game data.
+- **Collision meshes:** one `<zone>.obj` file per zone.
+- **A Project Meteor checkout,** for its `Data/spawn_regions` folder.
+- **On Linux:** `libxkbcommon-dev`, `libwayland-dev` and `pkg-config`.
+
+## Build and run
 
 ```bash
-cargo run              # debug build
-cargo build --release  # release binary in target/release/
+cargo run                # debug build
+cargo build --release    # release binary in target/release/
+cargo test               # unit tests
 ```
 
-On Linux, install `libxkbcommon-dev`, `libwayland-dev` and `pkg-config` first.
+Judge size and memory by the release build only. Debug builds are much bigger and slower.
 
-## Folders
+## First start
 
-On first start the app opens Settings and asks for its folders:
+The app opens Settings and asks where things are:
 
-| Folder    | Needed | What it is                                                            |
-| --------- | ------ | --------------------------------------------------------------------- |
-| Game      | yes    | The FINAL FANTASY XIV 1.x install (holds `client/` and `data/`).      |
-| Collision | yes    | One `<zone>.obj` collision mesh per zone.                             |
-| Regions   | yes    | Where region files are read and saved: Meteor's `Data/spawn_regions`. |
-| Navmesh   | no     | Draw files from `navgen export-draw`.                                 |
-| Maps      | no     | Zone map images.                                                      |
+| Folder    | Needed | What it is                                                             |
+| --------- | ------ | ---------------------------------------------------------------------- |
+| Game      | yes    | The FINAL FANTASY XIV 1.x install, the folder with `client/` and `data/`. |
+| Collision | yes    | One `<zone>.obj` collision mesh per zone. Ground clicks land on it.     |
+| Regions   | yes    | Where region files are read and saved: Meteor's `Data/spawn_regions`.  |
+| Navmesh   | no     | Draw files from `navgen export-draw`. Not used yet.                    |
+| Maps      | no     | Zone map images. Not used yet.                                         |
 
-Each can also be set with an environment variable (`SPAWNER_GAME_DIR`, `SPAWNER_COLLISION_DIR`,
-`SPAWNER_REGIONS_DIR`, `SPAWNER_NAVDRAW_DIR`, `SPAWNER_MAPS_DIR`). A folder saved in Settings wins.
+You can also set a folder with an environment variable. A folder saved in Settings wins over the variable.
 
-The app reads only inside these folders and writes only region files. It ships no game data; you bring your
-own copy of the game.
+| Folder    | Variable                |
+| --------- | ----------------------- |
+| Game      | `SPAWNER_GAME_DIR`      |
+| Collision | `SPAWNER_COLLISION_DIR` |
+| Regions   | `SPAWNER_REGIONS_DIR`   |
+| Navmesh   | `SPAWNER_NAVDRAW_DIR`   |
+| Maps      | `SPAWNER_MAPS_DIR`      |
+
+To try the app without touching your server's files, point Regions at a copy of `Data/spawn_regions`.
 
 ## Using it
 
-- **Look around:** right-drag to look, `W` `A` `S` `D` to move, `Q`/`E` down and up, `Shift` to go faster,
-  mouse wheel to change speed.
-- **Select:** click a region in the view or in the list. `F` frames it.
-- **Draw:** pick an actor class on the left, press `R`, click points on the ground, then `Enter` (or click
-  the first point) to close the region.
-- **Edit:** drag a corner to move it, `Shift`-drag inside to move the whole region, double-click an edge to
-  add a corner, `Alt`-click a corner to remove it.
-- **Save:** `Ctrl+S` (`Cmd+S` on macOS). `Ctrl+Z` undoes.
+Pick a zone in the header. The regions it already has are listed on the left and drawn on the ground.
 
-## Not done yet
+### Look around
 
-The zone's real geometry, monster models, fitting regions to the navmesh and the zone map are not in the
-native app yet. Until then the collision mesh stands in for the zone.
+| Do this              | To                    |
+| -------------------- | --------------------- |
+| Right-drag           | Look                  |
+| `W` `A` `S` `D`      | Move                  |
+| `Q` / `E`            | Go down / up          |
+| Hold `Shift`         | Move faster           |
+| Mouse wheel          | Change the fly speed  |
+| `F`                  | Fly to the selected region |
+
+Double-click a region in the list to select it and fly to it.
+
+### Draw a region
+
+1. Open **Actor classes** on the left and pick the monster the region is for.
+2. Press `R`, or click the draw tool.
+3. Click points on the ground to outline the region.
+4. Press `Enter`, or click the first point, to close it.
+
+`Backspace` removes the last point. `Esc` cancels.
+
+### Edit a region
+
+| Do this                    | To                      |
+| -------------------------- | ----------------------- |
+| Click a region             | Select it               |
+| Drag a corner              | Move the corner         |
+| `Shift`-drag inside        | Move the whole region   |
+| Double-click an edge       | Add a corner            |
+| `Alt`-click a corner       | Remove the corner       |
+
+The panel on the right holds the selected region's name, levels, how many monsters it keeps up, and its
+notorious monster lottery.
+
+### Save and undo
+
+| Keys                              | To                          |
+| --------------------------------- | --------------------------- |
+| `Ctrl+S` (`Cmd+S` on macOS)       | Save the zone's region file |
+| `Ctrl+Z` (`Cmd+Z` on macOS)       | Undo, up to 100 steps       |
+
+The app asks before it throws away changes you have not saved.
+
+### Other things
+
+- **Legacy spawn points:** the toolbar can show the spawn points from Meteor's database, to draw regions around.
+- **Reduce motion:** a switch in Settings turns off fades, slides and camera flights.
+
+## Region files
+
+Each zone has one JSON file in the Regions folder, named after the zone: `128_sea0Field01.json`, for example.
+
+The files are shared with Meteor. The app keeps fields it does not know about, so opening and saving a file
+that has not been edited leaves it byte for byte the same. Don't rename fields or change their shape without
+agreeing it in an issue first.
+
+## What is not done yet
+
+The collision mesh stands in for the zone for now. Still to come:
+
+- The zone's real geometry, drawn from the game files
+- Monster models
+- Fitting regions to walkable ground with the navmesh
+- The zone map
+
+The app is built and tested on macOS. Windows and Linux share the code but have had less testing.
 
 ## Contributing
 
-Read [docs/CONTRIBUTING.md](docs/CONTRIBUTING.md), [docs/AI.md](docs/AI.md) and
-[docs/CODE_QUALITY.md](docs/CODE_QUALITY.md) first.
+Issues and pull requests are welcome. Read these first:
+
+| Guide                                        | What it covers                                        |
+| -------------------------------------------- | ----------------------------------------------------- |
+| [docs/CONTRIBUTING.md](docs/CONTRIBUTING.md) | Issues, pull requests and commits                     |
+| [docs/AI.md](docs/AI.md)                     | Rules for AI tools, and for comments and commit messages |
+| [docs/CODE_QUALITY.md](docs/CODE_QUALITY.md) | Formatting, lints, dependencies, size and memory      |
+| [docs/MOTION.md](docs/MOTION.md)             | How things move on screen                             |
+
+Before you push, run the four checks:
+
+```bash
+cargo fmt --check
+cargo clippy --all-targets --locked -- -D warnings
+cargo test --locked
+cargo deny check
+```
+
+Never commit game files or anything extracted from them. Report security problems to the maintainers
+privately, not in a public issue.
+
+### Where things are
+
+```
+src/
+  main.rs       Entry point
+  app.rs        The editor: what is open and selected, loading, saving, undo, shortcuts
+  app/          The 3D view, the panels and the dialogs
+  regions.rs    Region files: read, edit, write
+  ground.rs     Collision triangles: ray picks and ground height
+  drape.rs      Lays a region onto the ground
+  camera.rs     Fly camera
+  theme.rs      Colors, fonts, icons, motion and shared widgets
+  gfx.rs        Drawing with wgpu
+assets/         Fonts and icons, built into the app
+data/           Zone and class names and legacy spawn points, built into the app
+```
+
+## Credits
+
+- [Project Meteor](https://github.com/Project-Meteor-Server), the server this editor is for.
+- [Geist](https://vercel.com/font) fonts, under the SIL Open Font License ([assets/OFL.txt](assets/OFL.txt)).
+- [Lucide](https://lucide.dev) icons ([assets/LUCIDE-LICENSE.txt](assets/LUCIDE-LICENSE.txt)).
+- The look is Linkshell's "Hairline" design.
+
+## License
+
+Meteor Spawner is free software under the [GNU General Public License, version 3 only](LICENSE)
+(`GPL-3.0-only`). The fonts and icons
+in `assets/` keep their own licenses, listed above.
+
+FINAL FANTASY XIV is a trademark of Square Enix. This project is not affiliated with or endorsed by Square Enix.
