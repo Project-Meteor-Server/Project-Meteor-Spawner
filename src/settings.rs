@@ -9,7 +9,6 @@ use std::path::{Path, PathBuf};
 )]
 pub struct Settings {
     pub game_dir: String,
-    pub collision_dir: String,
     pub regions_dir: String,
     pub navdraw_dir: String,
     pub maps_dir: String,
@@ -23,21 +22,14 @@ pub struct Folder {
     pub get: fn(&mut Settings) -> &mut String,
 }
 
-pub const FOLDERS: [Folder; 5] = [
+pub const FOLDERS: [Folder; 4] = [
     Folder {
         name: "Game",
-        hint: "The FINAL FANTASY XIV 1.x folder that holds client/ and data/. Zones and monsters \
-               are drawn from it.",
+        hint: "The FINAL FANTASY XIV 1.x folder that holds client/ and data/. Zones, their \
+               collision and monsters are read from it.",
         required: true,
         env: "SPAWNER_GAME_DIR",
         get: |s| &mut s.game_dir,
-    },
-    Folder {
-        name: "Collision",
-        hint: "One <zone>.obj per zone. Ground clicks land on it.",
-        required: true,
-        env: "SPAWNER_COLLISION_DIR",
-        get: |s| &mut s.collision_dir,
     },
     Folder {
         name: "Regions",
@@ -115,7 +107,6 @@ pub fn workspace_defaults() -> Settings {
     };
     Settings {
         game_dir: dir("retail/FINAL FANTASY XIV"),
-        collision_dir: dir("collision"),
         regions_dir: dir("meteor-develop/Data/spawn_regions"),
         navdraw_dir: dir("navmeshes/draw"),
         maps_dir: dir("sqwt-web/out/map"),
@@ -176,8 +167,8 @@ mod tests {
             got.navdraw_dir, "/default/nav",
             "a blank variable counts as unset"
         );
-        assert_eq!(got.collision_dir, "");
-        assert_eq!(got.missing(), vec!["Collision", "Regions"]);
+        assert_eq!(got.regions_dir, "");
+        assert_eq!(got.missing(), vec!["Regions"]);
     }
 
     #[test]

@@ -73,7 +73,7 @@ src/
     viewport.rs The 3D view: camera input, mouse editing, toolbar
     panels.rs   Header, region and class lists, region properties, status bar
     dialogs.rs  Settings page and the confirm dialog
-  settings.rs   The five folders: saved settings, SPAWNER_* environment variables, workspace defaults
+  settings.rs   The four folders: saved settings, SPAWNER_* environment variables, workspace defaults
   data.rs       Zone and actor class catalog and legacy spawn points, built into the app
   regions.rs    Region files: read, edit, write
   job.rs        A zone load's steps and progress, and stopping it when another zone opens
@@ -84,10 +84,12 @@ src/
   gfx.rs        wgpu drawing inside the egui pass
   scene.wgsl    Shader for the collision mesh and the region overlay
   sky.wgsl      Shader for the sky behind a zone
-  zone.rs       Reads everything a zone's layout places from the game folder, and its weather
+  zone.rs       Reads everything a zone's layout places from the game folder, its collision and its
+                weather
   zonegfx.rs    Draws the zone with its own materials: textures, blending, culling
-  xiv/          Game file readers: containers, layouts, models, textures, weather timelines and their
-                curves, and the translator from the game's Direct3D 9 shader programs to WGSL
+  xiv/          Game file readers: containers, layouts, models, collision shapes, textures, weather
+                timelines and their curves, and the translator from the game's Direct3D 9 shader
+                programs to WGSL
 assets/         Fonts and the icon font, built into the app, with their licenses
 data/           spawn-catalog.json and legacy-spawns.json, built into the app
 ```

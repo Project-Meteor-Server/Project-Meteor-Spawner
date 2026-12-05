@@ -1,7 +1,8 @@
 // A zone's layout file (MapLayoutResourceData): a resource table, then a graph of nodes.
 //
 // InstanceObjects place BGParts and BGChip nodes, directly or through the nested items of a
-// UnitTree. A BG node's ninth word names its model's row in the resource table. The
+// UnitTree. A BG node's ninth word names its model's row in the resource table. Attribute nodes
+// are collision: word 9 names a collision shape's row ("phb"). The
 // ResourceReferenceObject lists the layout's texture names in the order of the table's texture
 // rows.
 
@@ -17,6 +18,7 @@ const RESOURCE_REF: &str = "BaseObjects/BG/ResourceReferenceObject";
 const LAY_SETTINGS: &str = "MiscObjects/LaySettings/LaySettingsObject";
 const TIMELINE: &str = "BaseObjects/TimeLine/TimeLineBaseObject";
 const ENV_MAP: &str = "BaseObjects/EnvironmentMapDrawEnv/EnvironmentMapDrawEnvObject";
+const ATTRIBUTE: &str = "BaseObjects/Attribute/AttributeBaseObject";
 
 const MAX_ROWS: usize = 65_536;
 const MAX_PLACEMENTS: usize = 400_000;
@@ -29,10 +31,17 @@ pub struct Placement {
     pub matrix: Mat4,
 }
 
+pub struct Shape {
+    // The shape file's resource id.
+    pub file: u32,
+    pub matrix: Mat4,
+}
+
 pub struct Layout<'a> {
     b: Bytes<'a>,
     base: usize,
     models: HashMap<String, u32>,
+    shapes: HashMap<String, u32>,
     texture_rows: Vec<u32>,
     // A texture row's own name to its resource id.
     row_names: HashMap<String, u32>,
@@ -54,6 +63,7 @@ impl<'a> Layout<'a> {
         let header = b.u32(0x20)? as usize;
         let rows = (b.u32(0x24)? as usize).min(MAX_ROWS);
         let mut models = HashMap::new();
+        let mut shapes = HashMap::new();
         let mut texture_rows = Vec::new();
         let mut row_names = HashMap::new();
         for i in 0..rows {
@@ -71,6 +81,9 @@ impl<'a> Layout<'a> {
                 "trb" => {
                     models.insert(name, id);
                 }
+                "phb" => {
+                    shapes.insert(name, id);
+                }
                 "txb" => {
                     texture_rows.push(id);
                     row_names.insert(name, id);
@@ -83,6 +96,7 @@ impl<'a> Layout<'a> {
             b,
             base,
             models,
+            shapes,
             texture_rows,
             row_names,
             nodes: Vec::new(),
@@ -224,9 +238,40 @@ impl<'a> Layout<'a> {
     // Every place a model stands.
     pub fn placements(&self) -> Vec<Placement> {
         let mut out = Vec::new();
+        self.visit(&mut |node, matrix| {
+            if let Some(model) = self.bg_model(node) {
+                out.push(Placement { model, matrix });
+            }
+        });
+        out
+    }
+
+    // Every collision shape the layout places.
+    pub fn shapes(&self) -> Vec<Shape> {
+        let mut out = Vec::new();
+        self.visit(&mut |node, matrix| {
+            if self.class_of(node) != Some(ATTRIBUTE) {
+                return;
+            }
+            let found = (|| {
+                let key = self.text(self.word(node, 9)?)?;
+                Some(Shape {
+                    file: *self.shapes.get(&key)?,
+                    matrix,
+                })
+            })();
+            out.extend(found);
+        });
+        out
+    }
+
+    // Calls `f` with every node an InstanceObject places, directly or through the items of a
+    // UnitTree, and where it stands in the world.
+    fn visit(&self, f: &mut dyn FnMut(u32, Mat4)) {
         let origin = Mat4::from_translation(self.origin);
+        let mut left = MAX_PLACEMENTS;
         for (p, class) in &self.nodes {
-            if class.as_deref() != Some(INSTANCE) || out.len() >= MAX_PLACEMENTS {
+            if class.as_deref() != Some(INSTANCE) || left == 0 {
                 continue;
             }
             let placed = (|| {
@@ -237,20 +282,20 @@ impl<'a> Layout<'a> {
             let Some((matrix, target)) = placed else {
                 continue;
             };
-            if let Some(model) = self.bg_model(target) {
-                out.push(Placement { model, matrix });
-            } else if self.class_of(target) == Some(UNIT_TREE) {
+            if self.class_of(target) == Some(UNIT_TREE) {
                 let items = (self.word(target, 12), self.word(target, 13));
                 let groups = (self.word(target, 9), self.word(target, 10));
                 if let (Some(at), Some(count)) = items {
-                    self.items(at, count, matrix, &mut out);
+                    self.items(at, count, matrix, &mut left, f);
                 }
                 if let (Some(at), Some(count)) = groups {
-                    self.groups(at, count, matrix, 0, &mut out);
+                    self.groups(at, count, matrix, 0, &mut left, f);
                 }
+            } else {
+                left -= 1;
+                f(target, matrix);
             }
         }
-        out
     }
 
     // Items and groups are 0x30-byte records that start with a position and carry their rotation
@@ -259,9 +304,16 @@ impl<'a> Layout<'a> {
         Some(parent * self.transform(at, self.word(at, 3)?, self.word(at, 4)?)?)
     }
 
-    fn items(&self, at: u32, count: u32, parent: Mat4, out: &mut Vec<Placement>) {
+    fn items(
+        &self,
+        at: u32,
+        count: u32,
+        parent: Mat4,
+        left: &mut usize,
+        f: &mut dyn FnMut(u32, Mat4),
+    ) {
         for i in 0..count {
-            if out.len() >= MAX_PLACEMENTS {
+            if *left == 0 {
                 return;
             }
             let Some(item) = i.checked_mul(0x30).and_then(|o| at.checked_add(o)) else {
@@ -270,19 +322,27 @@ impl<'a> Layout<'a> {
             let Some(matrix) = self.record(item, parent) else {
                 return;
             };
-            let model = self.word(item, 6).and_then(|node| self.bg_model(node));
-            if let Some(model) = model {
-                out.push(Placement { model, matrix });
+            if let Some(node) = self.word(item, 6) {
+                *left -= 1;
+                f(node, matrix);
             }
         }
     }
 
-    fn groups(&self, at: u32, count: u32, parent: Mat4, depth: usize, out: &mut Vec<Placement>) {
+    fn groups(
+        &self,
+        at: u32,
+        count: u32,
+        parent: Mat4,
+        depth: usize,
+        left: &mut usize,
+        f: &mut dyn FnMut(u32, Mat4),
+    ) {
         if depth > MAX_TREE_DEPTH {
             return;
         }
         for k in 0..count {
-            if out.len() >= MAX_PLACEMENTS {
+            if *left == 0 {
                 return;
             }
             let Some(group) = k.checked_mul(0x30).and_then(|o| at.checked_add(o)) else {
@@ -292,10 +352,10 @@ impl<'a> Layout<'a> {
                 return;
             };
             if let (Some(items), Some(count)) = (self.word(group, 8), self.word(group, 9)) {
-                self.items(items, count, matrix, out);
+                self.items(items, count, matrix, left, f);
             }
             if let (Some(groups), Some(count)) = (self.word(group, 5), self.word(group, 6)) {
-                self.groups(groups, count, matrix, depth + 1, out);
+                self.groups(groups, count, matrix, depth + 1, left, f);
             }
         }
     }

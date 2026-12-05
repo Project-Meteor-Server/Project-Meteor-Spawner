@@ -170,9 +170,9 @@ cargo build --release --locked
 ls -lh target/release/meteor-spawner
 ```
 
-Baseline (macOS arm64, 2026-12-05): the release binary is 5.9 MB, and the app uses about 255 MB with Lower La
+Baseline (macOS arm64, 2026-12-05): the release binary is 5.9 MB, and the app uses about 235 MB with Lower La
 Noscea (zone 128, 942,000 collision triangles, 101 regions, the drawn map's 749 parts and 121 textures) open
-and idle, about 310 MB at most while it loads; about 145 MB with the collision mesh alone. A change that makes the release
+and idle, and about 290 MB at most while it loads. A change that makes the release
 binary bigger must say by how much, and why, in the pull request.
 
 ### Disk size

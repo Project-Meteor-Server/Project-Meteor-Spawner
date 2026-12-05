@@ -2,10 +2,8 @@
 // here".
 
 const CELL: f32 = 8.0;
-// A file with far-flung points gets bigger cells instead of a bigger grid.
+// A zone with far-flung points gets bigger cells instead of a bigger grid.
 const MAX_CELLS_PER_SIDE: f32 = 2048.0;
-// No zone is anywhere near this wide; a point past it means a broken file.
-const MAX_COORD: f32 = 1.0e6;
 
 pub struct Ground {
     pub positions: Vec<[f32; 3]>,
@@ -17,62 +15,6 @@ pub struct Ground {
     nz: usize,
     offsets: Vec<u32>,
     items: Vec<u32>,
-}
-
-// Reads a collision OBJ: `v x y z` and `f a b c` lines, 1-based, maybe `a/t/n`.
-pub fn parse_obj(bytes: &[u8]) -> Result<(Vec<[f32; 3]>, Vec<u32>), String> {
-    let mut positions: Vec<[f32; 3]> = Vec::new();
-    let mut indices: Vec<u32> = Vec::new();
-    let mut face: Vec<u32> = Vec::new();
-    for line in bytes.split(|&b| b == b'\n') {
-        if line.len() < 2 || line[1] != b' ' {
-            continue;
-        }
-        let mut fields = line[2..]
-            .split(u8::is_ascii_whitespace)
-            .filter(|f| !f.is_empty());
-        match line[0] {
-            b'v' => {
-                let mut v = [0f32; 3];
-                for slot in &mut v {
-                    *slot = fields
-                        .next()
-                        .and_then(|f| std::str::from_utf8(f).ok())
-                        .and_then(|f| f.parse().ok())
-                        .unwrap_or(0.0);
-                }
-                if v.iter().any(|c| !c.is_finite() || c.abs() > MAX_COORD) {
-                    return Err(format!(
-                        "point {} is not a usable position",
-                        positions.len() + 1
-                    ));
-                }
-                positions.push(v);
-            }
-            b'f' => {
-                face.clear();
-                for f in fields {
-                    let first = f.split(|&b| b == b'/').next().unwrap_or(f);
-                    let Some(i) = std::str::from_utf8(first)
-                        .ok()
-                        .and_then(|s| s.parse::<i64>().ok())
-                    else {
-                        break;
-                    };
-                    face.push(if i < 0 {
-                        (positions.len() as i64 + i) as u32
-                    } else {
-                        (i - 1) as u32
-                    });
-                }
-                for k in 1..face.len().saturating_sub(1) {
-                    indices.extend([face[0], face[k], face[k + 1]]);
-                }
-            }
-            _ => {}
-        }
-    }
-    Ok((positions, indices))
 }
 
 impl Ground {
@@ -292,19 +234,19 @@ impl Ground {
 mod tests {
     use super::*;
 
-    const OBJ: &str = "# two floors\nv 0 0 0\nv 20 0 0\nv 20 0 20\nv 0 0 20\nv 0 5 0\nv 20 5 0\nv 20 5 20\nf 1 2 3 4\nf 5/1/1 6/2/1 -1/3/1\n";
-
-    #[test]
-    fn obj_faces_become_triangles() {
-        let (p, i) = parse_obj(OBJ.as_bytes()).unwrap();
-        assert_eq!(p.len(), 7);
-        assert_eq!(i, vec![0, 1, 2, 0, 2, 3, 4, 5, 6]);
-    }
-
     #[test]
     fn heights_and_rays() {
-        let (p, i) = parse_obj(OBJ.as_bytes()).unwrap();
-        let g = Ground::new(p, i);
+        // Two floors: a square at 0 and a triangle at 5 over part of it.
+        let p = vec![
+            [0.0, 0.0, 0.0],
+            [20.0, 0.0, 0.0],
+            [20.0, 0.0, 20.0],
+            [0.0, 0.0, 20.0],
+            [0.0, 5.0, 0.0],
+            [20.0, 5.0, 0.0],
+            [20.0, 5.0, 20.0],
+        ];
+        let g = Ground::new(p, vec![0, 1, 2, 0, 2, 3, 4, 5, 6]);
         assert_eq!(g.height_at(15.0, 5.0, None), Some(5.0));
         assert_eq!(g.height_at(15.0, 5.0, Some(0.5)), Some(0.0));
         assert_eq!(g.height_at(5.0, 15.0, None), Some(0.0));
@@ -315,13 +257,6 @@ mod tests {
         let hit = g.raycast([-10.0, 10.0, 15.0], [d, -d, 0.0]).unwrap();
         assert!((hit[0] - 0.0).abs() < 1e-3 && hit[1].abs() < 1e-3);
         assert!(g.raycast([5.0, 10.0, 15.0], [0.0, 1.0, 0.0]).is_none());
-    }
-
-    #[test]
-    fn rejects_points_that_are_not_positions() {
-        assert!(parse_obj(b"v 0 0 0\nv nan 0 0\n").is_err());
-        assert!(parse_obj(b"v 0 0 0\nv 1e30 0 0\n").is_err());
-        assert!(parse_obj(b"v 0 0 0\nv inf 0 0\n").is_err());
     }
 
     #[test]

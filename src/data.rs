@@ -10,8 +10,6 @@ pub struct Zone {
     #[serde(default)]
     pub place: Option<String>,
     #[serde(default)]
-    pub mesh: Option<String>,
-    #[serde(default)]
     pub spawns: u32,
     // The layout files that place the zone's visible parts.
     #[serde(default)]
@@ -96,7 +94,7 @@ impl Catalog {
         let mut zones: Vec<Zone> = file
             .zones
             .into_iter()
-            .filter(|z| z.mesh.is_some())
+            .filter(|z| !z.layouts.is_empty())
             .collect();
         zones.sort_by_key(|z| (z.spawns == 0, z.id));
         let class_index = file
@@ -134,7 +132,7 @@ mod tests {
     fn built_in_catalog_loads() {
         let catalog = Catalog::load();
         assert!(!catalog.zones.is_empty());
-        assert!(catalog.zones.iter().all(|z| z.mesh.is_some()));
+        assert!(catalog.zones.iter().all(|z| !z.layouts.is_empty()));
         let first = catalog.classes.first().map(|c| c.id);
         assert_eq!(first.and_then(|id| catalog.class(id)).map(|c| c.id), first);
     }

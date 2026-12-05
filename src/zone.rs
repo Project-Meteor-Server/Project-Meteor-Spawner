@@ -2,6 +2,7 @@
 // its settings and its textures, read from the game folder and made ready for the GPU.
 
 use crate::job::{Job, Step};
+use crate::xiv::collision::{self, Soup};
 use crate::xiv::model::{self, Attribute, Packing, Surface};
 use crate::xiv::shader::{self, Semantic};
 use crate::xiv::texture::{self, Format};
@@ -16,6 +17,8 @@ const MAX_FILE_BYTES: u64 = 256 << 20;
 const MAX_TEXTURE_BYTES: usize = 768 << 20;
 const MAX_PARTS: usize = 20_000;
 const MAX_SHADERS: usize = 512;
+// The biggest field has about a million collision triangles.
+const MAX_COLLISION_TRIANGLES: usize = 8 << 20;
 // Mid-morning: the sun is high, but still lights the sides of things.
 const HOUR: f32 = 10.0;
 
@@ -293,6 +296,42 @@ impl<T> Loader<'_, T> {
 
 pub const STOPPED: &str = "Stopped";
 
+// Everything solid a zone's layouts place, in world space: ground, walls, invisible walls and
+// water. Each shape file is read once, however often it is placed.
+pub fn collision(game: &Path, layouts: &[u32], job: &Job) -> Result<Soup, String> {
+    let mut soup = Soup::default();
+    let mut shapes: HashMap<u32, Option<collision::Shape>> = HashMap::new();
+    for &id in layouts {
+        let bytes = read(&resource_path(game, id))?;
+        let layout = Layout::parse(&bytes)?;
+        let placed = layout.shapes();
+        let total = placed.len();
+        for (n, shape) in placed.into_iter().enumerate() {
+            if job.cancelled() {
+                return Err(STOPPED.to_owned());
+            }
+            if n % 256 == 0 {
+                job.count(Step::Collision, n, total);
+            }
+            let file = shapes.entry(shape.file).or_insert_with(|| {
+                let bytes = read(&resource_path(game, shape.file)).ok()?;
+                collision::parse(&bytes).ok()
+            });
+            let Some(file) = file else {
+                continue;
+            };
+            if soup.indices.len() / 3 + file.triangles.len() > MAX_COLLISION_TRIANGLES {
+                return Err("the zone's collision is too big to be what it should be".to_owned());
+            }
+            soup.add(file, shape.matrix);
+        }
+    }
+    if soup.indices.is_empty() {
+        return Err("the zone's layouts place no collision".to_owned());
+    }
+    Ok(soup)
+}
+
 // Reads everything a zone's layouts place, telling `job` how far it has got. Stops with
 // `STOPPED` once the job is cancelled.
 pub fn load<T>(
@@ -364,6 +403,55 @@ pub fn load<T>(
 mod tests {
     use super::*;
     use eframe::egui_wgpu::wgpu::naga;
+
+    // Compares a real zone's collision with its navgen export. Runs only where both are set:
+    //   SPAWNER_GAME_DIR=... SPAWNER_TEST_LAYOUT=0x29d90003 \
+    //   SPAWNER_TEST_OBJ=../collision/sea0Field01.obj cargo test real_collision -- --nocapture
+    #[test]
+    #[allow(
+        clippy::print_stdout,
+        reason = "reports what it found when run by hand"
+    )]
+    fn real_collision_matches_the_export() {
+        let (Ok(game), Ok(layout), Ok(obj)) = (
+            std::env::var("SPAWNER_GAME_DIR"),
+            std::env::var("SPAWNER_TEST_LAYOUT"),
+            std::env::var("SPAWNER_TEST_OBJ"),
+        ) else {
+            return;
+        };
+        let ids: Vec<u32> = layout
+            .split(',')
+            .map(|l| u32::from_str_radix(l.trim_start_matches("0x"), 16).unwrap())
+            .collect();
+        let soup = collision(Path::new(&game), &ids, &Job::new(|_| {})).unwrap();
+        let text = std::fs::read_to_string(obj).unwrap();
+        let points: Vec<[f32; 3]> = text
+            .lines()
+            .filter_map(|l| l.strip_prefix("v "))
+            .map(|l| {
+                let v: Vec<f32> = l.split(' ').map(|f| f.parse().unwrap()).collect();
+                [v[0], v[1], v[2]]
+            })
+            .collect();
+        let faces = text.lines().filter(|l| l.starts_with("f ")).count();
+        println!(
+            "{} points, {} triangles; export {} points, {faces} triangles",
+            soup.positions.len(),
+            soup.indices.len() / 3,
+            points.len()
+        );
+        assert_eq!(soup.indices.len() / 3, faces);
+        assert_eq!(soup.positions.len(), points.len());
+        let worst = soup
+            .positions
+            .iter()
+            .zip(&points)
+            .map(|(a, b)| (0..3).map(|k| (a[k] - b[k]).abs()).fold(0.0, f32::max))
+            .fold(0.0, f32::max);
+        println!("largest difference {worst}");
+        assert!(worst < 0.01);
+    }
 
     #[test]
     fn a_cancelled_load_stops_before_reading() {

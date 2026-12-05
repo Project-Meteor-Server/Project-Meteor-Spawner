@@ -40,7 +40,6 @@ what the server spawns.
 
 - **Rust 1.95 or newer.**
 - **Your own copy of FINAL FANTASY XIV 1.23b.** The app ships no game data.
-- **Collision meshes:** one `<zone>.obj` file per zone.
 - **A Project Meteor checkout,** for its `Data/spawn_regions` folder.
 - **On Linux:** `libxkbcommon-dev`, `libwayland-dev` and `pkg-config`.
 
@@ -60,8 +59,7 @@ The app opens Settings and asks where things are:
 
 | Folder    | Needed | What it is                                                             |
 | --------- | ------ | ---------------------------------------------------------------------- |
-| Game      | yes    | The FINAL FANTASY XIV 1.x install, the folder with `client/` and `data/`. |
-| Collision | yes    | One `<zone>.obj` collision mesh per zone. Ground clicks land on it.     |
+| Game      | yes    | The FINAL FANTASY XIV 1.x install, the folder with `client/` and `data/`. The zones and their collision are read from it. |
 | Regions   | yes    | Where region files are read and saved: Meteor's `Data/spawn_regions`.  |
 | Navmesh   | no     | Draw files from `navgen export-draw`. Not used yet.                    |
 | Maps      | no     | Zone map images. Not used yet.                                         |
@@ -71,7 +69,6 @@ You can also set a folder with an environment variable. A folder saved in Settin
 | Folder    | Variable                |
 | --------- | ----------------------- |
 | Game      | `SPAWNER_GAME_DIR`      |
-| Collision | `SPAWNER_COLLISION_DIR` |
 | Regions   | `SPAWNER_REGIONS_DIR`   |
 | Navmesh   | `SPAWNER_NAVDRAW_DIR`   |
 | Maps      | `SPAWNER_MAPS_DIR`      |
@@ -184,11 +181,12 @@ src/
   app/          The 3D view, the panels and the dialogs
   regions.rs    Region files: read, edit, write
   ground.rs     Collision triangles: ray picks and ground height
+  job.rs        A zone load's steps and progress
   drape.rs      Lays a region onto the ground
   camera.rs     Fly camera
   theme.rs      Colors, fonts, icons, motion and shared widgets
   gfx.rs        Drawing with wgpu
-  zone.rs       Reads the zone's models, materials and textures from the game folder
+  zone.rs       Reads the zone's collision, models, materials and textures from the game folder
   zonegfx.rs    Draws the zone with the game's materials, and the sky behind it
   xiv/          Game file readers and the shader translator
 assets/         Fonts and icons, built into the app

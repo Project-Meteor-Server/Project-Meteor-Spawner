@@ -1,6 +1,7 @@
 // Readers for the game's own files. Everything here treats its input as untrusted: every read is
 // bounds checked and every count has a limit.
 
+pub mod collision;
 pub mod curve;
 pub mod dxt;
 pub mod layout;

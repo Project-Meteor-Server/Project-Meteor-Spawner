@@ -8,7 +8,7 @@ mod viewport;
 use crate::camera::{Camera, Pose};
 use crate::data::{ActorClass, Catalog, Zone};
 use crate::gfx::{Fill, Gfx};
-use crate::ground::{self, Ground};
+use crate::ground::Ground;
 use crate::job::{Job, Status, Step};
 use crate::regions::{centroid, Doc, Region};
 use crate::settings::{self, Settings};
@@ -25,8 +25,7 @@ use std::sync::Arc;
 
 const HANDLE_PX: f32 = 10.0;
 const UNDO_STEPS: usize = 100;
-// The biggest zone's collision file is under 100 MB and region files are under 1 MB.
-const MAX_COLLISION_BYTES: u64 = 1 << 30;
+// Region files are under 1 MB.
 const MAX_REGION_BYTES: u64 = 64 << 20;
 const MOD: &str = if cfg!(target_os = "macos") {
     "Cmd+"
@@ -335,8 +334,8 @@ impl App {
             return;
         };
         self.prefs.zone = zone.id;
-        if self.settings.collision_dir.is_empty() {
-            self.status = "Set the collision folder in Settings to load a zone".into();
+        if self.settings.game_dir.is_empty() {
+            self.status = "Set the game folder in Settings to load a zone".into();
             return;
         }
         self.loads += 1;
@@ -361,8 +360,6 @@ impl App {
             },
         };
         self.status = self.card.title.clone();
-        let mesh = zone.mesh.clone().unwrap_or_default();
-        let collision = Path::new(&self.settings.collision_dir).join(&mesh);
         let regions = (!self.settings.regions_dir.is_empty())
             .then(|| Path::new(&self.settings.regions_dir).join(zone.region_file()));
         let (tx, ctx) = (self.tx.clone(), ctx.clone());
@@ -378,30 +375,21 @@ impl App {
                 ctx.request_repaint();
             };
             job.step(Step::Collision);
+            let layouts: Vec<u32> = zone.layouts.iter().map(|l| l.rid).collect();
             let result = (|| {
-                let bytes = read_capped(&collision, MAX_COLLISION_BYTES)?;
-                let (positions, indices) = ground::parse_obj(&bytes)?;
-                drop(bytes);
-                if indices.is_empty() {
-                    return Err(format!("{mesh} has no triangles"));
-                }
+                let soup = crate::zone::collision(&game, &layouts, &job)?;
                 let doc = match regions.filter(|file| file.exists()) {
                     Some(file) => Doc::parse(&read_capped(&file, MAX_REGION_BYTES)?)
                         .map_err(|e| format!("{}: {e}", zone.region_file()))?,
                     None => Doc::empty(zone.id, &zone.name),
                 };
-                Ok((Ground::new(positions, indices), doc))
+                Ok((Ground::new(soup.positions, soup.indices), doc))
             })();
             let loaded = result.is_ok();
             send(Msg::Ground(id, result));
             if !loaded || job.cancelled() {
                 return;
             }
-            if game.as_os_str().is_empty() || zone.layouts.is_empty() {
-                send(Msg::Drawn(id, None));
-                return;
-            }
-            let layouts: Vec<u32> = zone.layouts.iter().map(|l| l.rid).collect();
             let mut upload = |image: crate::zone::Image| kit.image(&device, &queue, &image);
             let drawn = crate::zone::load(&game, &layouts, &job, &mut upload)
                 .map(|parts| kit.build(&device, parts, &job));
