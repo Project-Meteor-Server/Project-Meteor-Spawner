@@ -62,7 +62,6 @@ The app opens Settings and asks where things are:
 | Game      | yes    | The FINAL FANTASY XIV 1.x install, the folder with `client/` and `data/`. The zones and their collision are read from it. |
 | Server data | yes  | Meteor's `Data/sql`. The zone list, monsters and old spawn points are read from its SQL files and seeds. |
 | Regions   | yes    | Where region files are read and saved: Meteor's `Data/spawn_regions`.  |
-| Navmesh   | no     | Draw files from `navgen export-draw`. Not used yet.                    |
 | Maps      | no     | Zone map images. Not used yet.                                         |
 
 You can also set a folder with an environment variable. A folder saved in Settings wins over the variable.
@@ -72,7 +71,6 @@ You can also set a folder with an environment variable. A folder saved in Settin
 | Game      | `SPAWNER_GAME_DIR`      |
 | Server data | `SPAWNER_SQL_DIR`     |
 | Regions   | `SPAWNER_REGIONS_DIR`   |
-| Navmesh   | `SPAWNER_NAVDRAW_DIR`   |
 | Maps      | `SPAWNER_MAPS_DIR`      |
 
 To try the app without touching your server's files, point Regions at a copy of `Data/spawn_regions`.
@@ -132,6 +130,10 @@ The app asks before it throws away changes you have not saved.
 ### Other things
 
 - **Legacy spawn points:** the toolbar can show the spawn points from Meteor's database, to draw regions around.
+- **Navmesh:** the toolbar can show where monsters can walk. The app builds it from the zone's collision the
+  way the server's navmesh tools do, as the last step of loading a zone; walkable water shows in blue. Doors
+  and other parts that open and close count as closed for now, and the zone files' own gates and rules are
+  not read yet.
 - **Reduce motion:** a switch in Settings turns off fades, slides and camera flights.
 
 ## Region files
@@ -150,7 +152,7 @@ behind the zone is that environment map, not the game's sky dome, and there are 
 sun shadows yet. Still to come:
 
 - Monster models
-- Fitting regions to walkable ground with the navmesh
+- Fitting regions to walkable ground with the navmesh, and the navmesh's gates, drops and seams
 - The zone map
 
 The app is built and tested on macOS. Windows and Linux share the code but have had less testing.

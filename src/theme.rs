@@ -45,6 +45,7 @@ pub mod icon {
     pub const UNDO: &str = "\u{e2a1}";
     pub const FRAME: &str = "\u{e29e}";
     pub const LEGACY: &str = "\u{e1f5}";
+    pub const NAVMESH: &str = "\u{e110}";
     pub const TRASH: &str = "\u{e18e}";
     pub const CLOSE: &str = "\u{e1b2}";
     pub const STAR: &str = "\u{e176}";

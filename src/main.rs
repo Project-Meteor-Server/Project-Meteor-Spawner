@@ -7,6 +7,7 @@ mod drape;
 mod gfx;
 mod ground;
 mod job;
+mod navmesh;
 mod regions;
 mod settings;
 mod sql;

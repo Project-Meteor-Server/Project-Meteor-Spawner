@@ -58,18 +58,31 @@ fn read(b: Bytes) -> Option<Shape> {
     })
 }
 
+// Where some of a zone's collision came from: the attribute node that placed it, the node's
+// kind and the shape file. Telling floor from wall and water starts from these.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Group {
+    pub object: String,
+    pub kind: u32,
+    pub file: u32,
+}
+
 // A zone's collision in world space, one triangle soup.
 #[derive(Default)]
 pub struct Soup {
     pub positions: Vec<[f32; 3]>,
     pub indices: Vec<u32>,
+    pub groups: Vec<Group>,
+    // For each triangle, its group and its surface's material.
+    pub triangle_groups: Vec<u32>,
+    pub materials: Vec<u8>,
 }
 
 impl Soup {
     // Adds a shape where `matrix` places it, unless that puts it out of reach. A mirroring
     // placement turns its triangles inside out, so their corners are swapped back to keep them
     // facing the same way.
-    pub fn add(&mut self, shape: &Shape, matrix: Mat4) -> bool {
+    pub fn add(&mut self, shape: &Shape, matrix: Mat4, group: u32) -> bool {
         let base = self.positions.len();
         let Ok(start) = u32::try_from(base) else {
             return false;
@@ -95,6 +108,8 @@ impl Soup {
             let [a, b, c] = [t[0], t[1], t[2]].map(|k| start + u32::from(k));
             self.indices
                 .extend(if mirrored { [a, c, b] } else { [a, b, c] });
+            self.triangle_groups.push(group);
+            self.materials.push(t[3].min(255) as u8);
         }
         true
     }
@@ -133,6 +148,9 @@ pub(super) mod tests {
         let shape = parse(&data).unwrap();
         assert_eq!(shape.vertices[1], Vec3::X);
         assert_eq!(shape.triangles, vec![[0, 1, 2, 6]]);
+        let mut soup = Soup::default();
+        soup.add(&shape, Mat4::IDENTITY, 0);
+        assert_eq!(soup.materials, [6]);
     }
 
     #[test]
@@ -159,13 +177,14 @@ pub(super) mod tests {
             (b - a).cross(c - a).y
         };
         let mut plain = Soup::default();
-        plain.add(&shape, Mat4::from_translation(Vec3::new(5.0, 2.0, 0.0)));
+        plain.add(&shape, Mat4::from_translation(Vec3::new(5.0, 2.0, 0.0)), 7);
+        assert_eq!(plain.triangle_groups, [7]);
         assert!(Vec3::from(plain.positions[0]).distance(Vec3::new(5.0, 2.0, 0.0)) < 1e-6);
         let mut far = Soup::default();
-        assert!(!far.add(&shape, Mat4::from_translation(Vec3::splat(1e30))));
-        assert!(far.positions.is_empty());
+        assert!(!far.add(&shape, Mat4::from_translation(Vec3::splat(1e30)), 0));
+        assert!(far.positions.is_empty() && far.triangle_groups.is_empty());
         let mut mirror = Soup::default();
-        mirror.add(&shape, Mat4::from_scale(Vec3::new(-1.0, 1.0, 1.0)));
+        mirror.add(&shape, Mat4::from_scale(Vec3::new(-1.0, 1.0, 1.0)), 0);
         assert!(facing(&plain) > 0.0);
         assert!(facing(&mirror) > 0.0);
     }

@@ -172,7 +172,14 @@ impl App {
             height: [ground.min[1], ground.max[1], 0.0, 0.0],
             viewport: [pixels.x, pixels.y, 0.0, 0.0],
         };
+        let shown = motion::toggle(
+            ui.ctx(),
+            ui.scope_id().with("navmesh-shown"),
+            self.prefs.navmesh && self.navmesh > 0,
+            motion::STATE,
+        );
         self.with_gfx(|g| {
+            g.set_navmesh_shown(&self.rs.device, &self.rs.queue, shown);
             g.set_globals(&self.rs.queue, &globals);
             g.set_frame(&self.rs.queue, &self.camera, view.aspect);
         });
@@ -460,6 +467,17 @@ impl App {
         {
             self.prefs.legacy = !self.prefs.legacy;
             self.scene_stale = true;
+        }
+        let tip = format!(
+            "Where monsters can walk ({} triangles; water is blue)",
+            self.navmesh
+        );
+        if theme::icon_button(ui, icon::NAVMESH, self.prefs.navmesh, self.navmesh > 0)
+            .on_hover_text(tip)
+            .on_disabled_hover_text("No navmesh for this zone yet")
+            .clicked()
+        {
+            self.prefs.navmesh = !self.prefs.navmesh;
         }
         divider(ui);
         ui.label(

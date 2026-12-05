@@ -301,6 +301,7 @@ pub const STOPPED: &str = "Stopped";
 pub fn collision(game: &Path, layouts: &[u32], job: &Job) -> Result<Soup, String> {
     let mut soup = Soup::default();
     let mut shapes: HashMap<u32, Option<collision::Shape>> = HashMap::new();
+    let mut groups: HashMap<collision::Group, u32> = HashMap::new();
     for &id in layouts {
         let bytes = read(&resource_path(game, id))?;
         let layout = Layout::parse(&bytes)?;
@@ -323,7 +324,17 @@ pub fn collision(game: &Path, layouts: &[u32], job: &Job) -> Result<Soup, String
             if soup.indices.len() / 3 + file.triangles.len() > MAX_COLLISION_TRIANGLES {
                 return Err("the zone's collision is too big to be what it should be".to_owned());
             }
-            soup.add(file, shape.matrix);
+            let key = collision::Group {
+                object: shape.name,
+                kind: shape.kind,
+                file: shape.file,
+            };
+            let next = soup.groups.len() as u32;
+            let group = *groups.entry(key.clone()).or_insert_with(|| {
+                soup.groups.push(key);
+                next
+            });
+            soup.add(file, shape.matrix, group);
         }
     }
     if soup.indices.is_empty() {

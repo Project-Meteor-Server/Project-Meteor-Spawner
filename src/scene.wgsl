@@ -80,6 +80,17 @@ fn fill_fs(in: FillOut) -> @location(0) vec4<f32> {
   return in.color;
 }
 
+// ---- Navmesh: where monsters can walk, coloured by area ----
+
+@vertex
+fn navmesh_vs(
+  @location(0) pos: vec3<f32>,
+  @location(1) color: vec4<f32>,
+  @location(2) shown: vec4<f32>,
+) -> FillOut {
+  return FillOut(g.view_proj * nearer(pos), vec4<f32>(color.rgb, color.a * shown.x), pos.y);
+}
+
 // ---- Lines of a fixed width on screen, one quad per segment ----
 
 struct SegmentOut {

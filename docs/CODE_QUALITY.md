@@ -171,9 +171,11 @@ cargo build --release --locked
 ls -lh target/release/meteor-spawner
 ```
 
-Baseline (macOS arm64, 2026-12-05): the release binary is 5.6 MB, and the app uses about 235 MB with Lower La
-Noscea (zone 128, 942,000 collision triangles, 101 regions, the drawn map's 749 parts and 121 textures) open
-and idle, and about 290 MB at most while it loads. The catalog cache is about 0.6 MB. A change that makes the release
+Baseline (macOS arm64, 2026-12-05): the release binary is 5.7 MB, and the app uses about 230 MB with Lower La
+Noscea (zone 128, 942,000 collision triangles, 101 regions, the drawn map's 749 parts and 121 textures, and a
+navmesh of 598,000 triangles) open and idle, and about 350 MB at most while it loads, most of that while the
+navmesh tiles build on every core. The catalog cache is about 0.6 MB. `rerecast`, which builds the navmesh,
+adds about 0.1 MB and a second, older copy of `glam`. A change that makes the release
 binary bigger must say by how much, and why, in the pull request.
 
 ### Disk size

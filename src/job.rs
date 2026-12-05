@@ -14,16 +14,18 @@ pub enum Step {
     Sky,
     Parts,
     Programs,
+    Navmesh,
 }
 
 impl Step {
     const CATALOG: [Step; 2] = [Step::Data, Step::Zones];
-    const ZONE: [Step; 5] = [
+    const ZONE: [Step; 6] = [
         Step::Collision,
         Step::Layout,
         Step::Sky,
         Step::Parts,
         Step::Programs,
+        Step::Navmesh,
     ];
 
     // The steps of the load this step is part of.
@@ -44,6 +46,7 @@ impl Step {
             Step::Sky => "Weather and sky",
             Step::Parts => "Map parts",
             Step::Programs => "Material programs",
+            Step::Navmesh => "Navmesh",
         }
     }
 
@@ -114,10 +117,10 @@ mod tests {
     fn progress_runs_through_the_steps_in_order() {
         let at = |step, done, total| Status { step, done, total }.fraction();
         assert!(at(Step::Collision, 0, 0).abs() < 1e-6);
-        assert!((at(Step::Parts, 50, 100) - 3.5 / 5.0).abs() < 1e-6);
-        assert!((at(Step::Programs, 9, 9) - 1.0).abs() < 1e-6);
+        assert!((at(Step::Parts, 50, 100) - 3.5 / 6.0).abs() < 1e-6);
+        assert!((at(Step::Navmesh, 9, 9) - 1.0).abs() < 1e-6);
         assert!(
-            (at(Step::Parts, 500, 100) - 0.8).abs() < 1e-6,
+            (at(Step::Parts, 500, 100) - 4.0 / 6.0).abs() < 1e-6,
             "a count past its total stops at the end of its step"
         );
         assert!(

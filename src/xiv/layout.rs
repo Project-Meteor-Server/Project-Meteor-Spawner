@@ -35,6 +35,9 @@ pub struct Shape {
     // The shape file's resource id.
     pub file: u32,
     pub matrix: Mat4,
+    // The attribute node's own name, such as "s0f0_a_ground_h", and its kind (1, 2 or 16).
+    pub name: String,
+    pub kind: u32,
 }
 
 pub struct Layout<'a> {
@@ -258,6 +261,8 @@ impl<'a> Layout<'a> {
                 Some(Shape {
                     file: *self.shapes.get(&key)?,
                     matrix,
+                    name: self.text(self.word(node, 2)?)?,
+                    kind: self.word(node, 10)?,
                 })
             })();
             out.extend(found);

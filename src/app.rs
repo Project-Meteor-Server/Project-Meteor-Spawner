@@ -7,7 +7,7 @@ mod viewport;
 
 use crate::camera::{Camera, Pose};
 use crate::data::{ActorClass, Catalog, Zone};
-use crate::gfx::{Fill, Gfx};
+use crate::gfx::{Fill, Gfx, NavVertex};
 use crate::ground::Ground;
 use crate::job::{Job, Status, Step};
 use crate::regions::{centroid, Doc, Region};
@@ -40,6 +40,7 @@ const MOD: &str = if cfg!(target_os = "macos") {
 struct Prefs {
     zone: u32,
     legacy: bool,
+    navmesh: bool,
     speed: f32,
     reduce_motion: bool,
 }
@@ -49,6 +50,7 @@ impl Default for Prefs {
         Prefs {
             zone: 0,
             legacy: false,
+            navmesh: true,
             speed: 25.0,
             reduce_motion: false,
         }
@@ -137,11 +139,43 @@ struct Flight {
 // What the loader thread reports. Each carries the number of the load it is about, since the
 // person may have moved on to another zone, or come back to this one with a new load.
 enum Msg {
-    Ground(u64, Result<(Ground, Doc), String>),
+    Ground(u64, Result<(Arc<Ground>, Doc), String>),
     Progress(u64, Status),
     Catalog(u64, Result<Catalog, String>),
-    // The last message of a load. `None` when there is no map to draw.
-    Drawn(u64, Option<Result<Scene, String>>),
+    Drawn(u64, Result<Scene, String>),
+    // The last message of a zone load.
+    Navmesh(u64, Result<Walkable, String>),
+}
+
+// The navmesh as it is drawn, and how many of its tiles could not be built.
+struct Walkable {
+    vertices: Vec<NavVertex>,
+    indices: Vec<u32>,
+    failed: usize,
+}
+
+impl Walkable {
+    fn new(mesh: crate::navmesh::Navmesh) -> Walkable {
+        let color = |c: egui::Color32, alpha: f32| [c.r(), c.g(), c.b(), (alpha * 255.0) as u8];
+        let (ground, water) = (color(theme::ACCENT, 0.22), color(theme::LINK, 0.3));
+        Walkable {
+            vertices: mesh
+                .positions
+                .iter()
+                .zip(&mesh.areas)
+                .map(|(&pos, &area)| NavVertex {
+                    pos,
+                    color: if area == crate::navmesh::WATER {
+                        water
+                    } else {
+                        ground
+                    },
+                })
+                .collect(),
+            indices: mesh.indices,
+            failed: mesh.failed,
+        }
+    }
 }
 
 struct Loading {
@@ -187,6 +221,8 @@ pub struct App {
     rx: Receiver<Msg>,
     kit: Kit,
     ground: Option<Arc<Ground>>,
+    // Triangles in the navmesh on the GPU, 0 while there is none.
+    navmesh: usize,
     doc: Option<Doc>,
     dirty: bool,
     history: Vec<Doc>,
@@ -256,6 +292,7 @@ impl App {
             rx,
             kit,
             ground: None,
+            navmesh: 0,
             doc: None,
             dirty: false,
             history: Vec::new(),
@@ -378,6 +415,7 @@ impl App {
             old.job.cancel();
         }
         self.ground = None;
+        self.navmesh = 0;
         self.doc = None;
         self.dirty = false;
         self.history.clear();
@@ -391,6 +429,7 @@ impl App {
         self.scene_stale = true;
         self.with_gfx(|g| {
             g.set_terrain(&self.rs.device, None);
+            g.set_navmesh(&self.rs.device, None);
             g.set_zone(None);
         });
     }
@@ -418,25 +457,34 @@ impl App {
             };
             job.step(Step::Collision);
             let layouts: Vec<u32> = zone.layouts.iter().map(|l| l.rid).collect();
+            let mut areas = Vec::new();
             let result = (|| {
                 let soup = crate::zone::collision(&game, &layouts, &job)?;
+                areas = crate::navmesh::areas(&soup);
                 let doc = match regions.filter(|file| file.exists()) {
                     Some(file) => Doc::parse(&read_capped(&file, MAX_REGION_BYTES)?)
                         .map_err(|e| format!("{}: {e}", zone.region_file()))?,
                     None => Doc::empty(zone.id, &zone.name),
                 };
-                Ok((Ground::new(soup.positions, soup.indices), doc))
+                Ok((Arc::new(Ground::new(soup.positions, soup.indices)), doc))
             })();
-            let loaded = result.is_ok();
+            let ground = result.as_ref().ok().map(|(g, _)| Arc::clone(g));
             send(Msg::Ground(id, result));
-            if !loaded || job.cancelled() {
+            let Some(ground) = ground.filter(|_| !job.cancelled()) else {
                 return;
-            }
+            };
             let mut upload = |image: crate::zone::Image| kit.image(&device, &queue, &image);
             let drawn = crate::zone::load(&game, &layouts, &job, &mut upload)
                 .map(|parts| kit.build(&device, parts, &job));
-            if !job.cancelled() {
-                send(Msg::Drawn(id, Some(drawn)));
+            if job.cancelled() {
+                return;
+            }
+            send(Msg::Drawn(id, drawn));
+            job.step(Step::Navmesh);
+            match crate::navmesh::build(&ground.positions, &ground.indices, &areas, &job) {
+                Ok(Some(mesh)) => send(Msg::Navmesh(id, Ok(Walkable::new(mesh)))),
+                Ok(None) => {}
+                Err(e) => send(Msg::Navmesh(id, Err(e))),
             }
         });
     }
@@ -448,11 +496,10 @@ impl App {
                 Msg::Progress(id, status) if Some(id) == current => self.card.status = status,
                 Msg::Catalog(id, result) if Some(id) == current => self.show_catalog(ctx, result),
                 Msg::Ground(id, result) if Some(id) == current => self.show_ground(result),
-                Msg::Drawn(id, drawn) if Some(id) == current => {
+                Msg::Drawn(id, drawn) if Some(id) == current => self.show_zone(drawn),
+                Msg::Navmesh(id, walkable) if Some(id) == current => {
                     self.loading = None;
-                    if let Some(drawn) = drawn {
-                        self.show_zone(drawn);
-                    }
+                    self.show_navmesh(walkable);
                 }
                 // A load the person has moved on from: what it made is dropped here.
                 _ => {}
@@ -460,7 +507,7 @@ impl App {
         }
     }
 
-    fn show_ground(&mut self, result: Result<(Ground, Doc), String>) {
+    fn show_ground(&mut self, result: Result<(Arc<Ground>, Doc), String>) {
         match result {
             Ok((ground, doc)) => {
                 self.flight = None;
@@ -487,7 +534,7 @@ impl App {
                 }
                 let name = self.zone().map(|z| z.name.clone()).unwrap_or_default();
                 self.status = format!("{name}: {} regions", doc.regions.len());
-                self.ground = Some(Arc::new(ground));
+                self.ground = Some(ground);
                 self.doc = Some(doc);
             }
             Err(e) => {
@@ -521,6 +568,25 @@ impl App {
                 self.with_gfx(|g| g.set_zone(Some(scene)));
             }
             Err(e) => self.status = format!("Showing collision only: {e}"),
+        }
+    }
+
+    fn show_navmesh(&mut self, walkable: Result<Walkable, String>) {
+        match walkable {
+            Ok(w) => {
+                if w.failed > 0 {
+                    let _ = write!(
+                        self.status,
+                        ". {} navmesh tiles could not be built",
+                        w.failed
+                    );
+                }
+                self.navmesh = w.indices.len() / 3;
+                self.with_gfx(|g| g.set_navmesh(&self.rs.device, Some((&w.vertices, &w.indices))));
+            }
+            Err(e) => {
+                let _ = write!(self.status, ". No navmesh: {e}");
+            }
         }
     }
 

@@ -50,8 +50,9 @@ the zone, lets you outline spawn regions on the ground, and writes the region fi
 `Data/spawn_regions`. It runs on macOS, Windows and Linux, on x86-64 and arm64.
 
 It began as the spawn region editor in the ffxiv-pc workspace's `viewer`. It draws the zone from the game
-folder with the game's own materials, and falls back to the collision mesh when it can't. Monster models,
-navmesh fitting and the zone map from that editor are not in this app yet. Regions are laid on the collision
+folder with the game's own materials, and falls back to the collision mesh when it can't. It builds the
+walkable navmesh from the collision as the server's navgen tools do, on `rerecast`. Monster models, fitting
+regions to the navmesh and the zone map from that editor are not in this app yet. Regions are laid on the collision
 mesh, which the drawn ground follows only roughly.
 
 ### Stack
@@ -73,18 +74,19 @@ src/
     viewport.rs The 3D view: camera input, mouse editing, toolbar
     panels.rs   Header, region and class lists, region properties, status bar
     dialogs.rs  Settings page and the confirm dialog
-  settings.rs   The five folders: saved settings, SPAWNER_* environment variables, workspace defaults
+  settings.rs   The four folders: saved settings, SPAWNER_* environment variables, workspace defaults
   data.rs       Zone and actor class catalog and legacy spawn points, built from Meteor's SQL files and
                 kept in the cache folder
   sql.rs        Replays MySQL dumps and seeds into tables in memory
   regions.rs    Region files: read, edit, write
   job.rs        A load's steps and progress, and stopping it when another load starts
+  navmesh.rs    Sorts collision into floor, wall and water and builds the navmesh, as navgen does
   ground.rs     Collision triangles in a grid: ray picks and ground height
   drape.rs      Lays a region's fill and outline onto the collision triangles
   camera.rs     Fly camera
   theme.rs      Hairline colors, fonts, icons and shared widgets
   gfx.rs        wgpu drawing inside the egui pass
-  scene.wgsl    Shader for the collision mesh and the region overlay
+  scene.wgsl    Shader for the collision mesh, the navmesh and the region overlay
   sky.wgsl      Shader for the sky behind a zone
   zone.rs       Reads everything a zone's layout places from the game folder, its collision and its
                 weather
