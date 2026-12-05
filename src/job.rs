@@ -1,11 +1,14 @@
-// A zone load running off the main thread: which step it is on, how far through that step it
-// is, and whether the person has moved on, so it should stop and free what it read.
+// A load running off the main thread, of the server data or of a zone: which step it is on, how
+// far through that step it is, and whether the person has moved on, so it should stop and free
+// what it read.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Step {
+    Data,
+    Zones,
     Collision,
     Layout,
     Sky,
@@ -14,7 +17,8 @@ pub enum Step {
 }
 
 impl Step {
-    pub const ALL: [Step; 5] = [
+    const CATALOG: [Step; 2] = [Step::Data, Step::Zones];
+    const ZONE: [Step; 5] = [
         Step::Collision,
         Step::Layout,
         Step::Sky,
@@ -22,8 +26,19 @@ impl Step {
         Step::Programs,
     ];
 
+    // The steps of the load this step is part of.
+    pub fn steps(self) -> &'static [Step] {
+        if Step::CATALOG.contains(&self) {
+            &Step::CATALOG
+        } else {
+            &Step::ZONE
+        }
+    }
+
     pub fn label(self) -> &'static str {
         match self {
+            Step::Data => "Server data",
+            Step::Zones => "Zones and layouts",
             Step::Collision => "Collision and regions",
             Step::Layout => "Zone layout",
             Step::Sky => "Weather and sky",
@@ -32,8 +47,8 @@ impl Step {
         }
     }
 
-    fn index(self) -> usize {
-        Step::ALL.iter().position(|&s| s == self).unwrap_or(0)
+    pub fn index(self) -> usize {
+        self.steps().iter().position(|&s| s == self).unwrap_or(0)
     }
 }
 
@@ -53,7 +68,7 @@ impl Status {
         } else {
             self.done.min(self.total) as f32 / self.total as f32
         };
-        (self.step.index() as f32 + within) / Step::ALL.len() as f32
+        (self.step.index() as f32 + within) / self.step.steps().len() as f32
     }
 }
 
@@ -104,6 +119,10 @@ mod tests {
         assert!(
             (at(Step::Parts, 500, 100) - 0.8).abs() < 1e-6,
             "a count past its total stops at the end of its step"
+        );
+        assert!(
+            (at(Step::Zones, 0, 0) - 0.5).abs() < 1e-6,
+            "a load counts only its own steps"
         );
     }
 

@@ -7,7 +7,9 @@ use egui::{Align, CornerRadius, Key, Layout, Margin, RichText, Stroke, Ui, Vec2}
 use std::path::Path;
 
 const SETTINGS_WIDTH: f32 = 680.0;
-const FOLDERS_NOTE: &str = "The app only reads inside these folders, and only writes region files.";
+const FOLDERS_NOTE: &str =
+    "The app only reads inside these folders. It writes only region files, and a \
+                            copy of the server data in its cache folder.";
 const REDUCE_MOTION_NOTE: &str =
     "Things change at once instead of fading or sliding, and the camera jumps instead of flying.";
 const RELOAD_WARNING: &str =

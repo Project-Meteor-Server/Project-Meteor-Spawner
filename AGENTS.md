@@ -73,10 +73,12 @@ src/
     viewport.rs The 3D view: camera input, mouse editing, toolbar
     panels.rs   Header, region and class lists, region properties, status bar
     dialogs.rs  Settings page and the confirm dialog
-  settings.rs   The four folders: saved settings, SPAWNER_* environment variables, workspace defaults
-  data.rs       Zone and actor class catalog and legacy spawn points, built into the app
+  settings.rs   The five folders: saved settings, SPAWNER_* environment variables, workspace defaults
+  data.rs       Zone and actor class catalog and legacy spawn points, built from Meteor's SQL files and
+                kept in the cache folder
+  sql.rs        Replays MySQL dumps and seeds into tables in memory
   regions.rs    Region files: read, edit, write
-  job.rs        A zone load's steps and progress, and stopping it when another zone opens
+  job.rs        A load's steps and progress, and stopping it when another load starts
   ground.rs     Collision triangles in a grid: ray picks and ground height
   drape.rs      Lays a region's fill and outline onto the collision triangles
   camera.rs     Fly camera
@@ -87,11 +89,10 @@ src/
   zone.rs       Reads everything a zone's layout places from the game folder, its collision and its
                 weather
   zonegfx.rs    Draws the zone with its own materials: textures, blending, culling
-  xiv/          Game file readers: containers, layouts, models, collision shapes, textures, weather
-                timelines and their curves, and the translator from the game's Direct3D 9 shader
-                programs to WGSL
+  xiv/          Game file readers: containers, sheets, the zone to layout map, layouts, models,
+                collision shapes, textures, weather timelines and their curves, and the translator
+                from the game's Direct3D 9 shader programs to WGSL
 assets/         Fonts and the icon font, built into the app, with their licenses
-data/           spawn-catalog.json and legacy-spawns.json, built into the app
 ```
 
 ## Commands
@@ -128,7 +129,8 @@ running.
 
 ### Files and folders
 
-- Read only inside the folders set in Settings. Write only region files, and only inside the Regions folder.
+- Read only inside the folders set in Settings. Write only region files, and only inside the Regions folder,
+  and the catalog cache, and only inside the app's folder in the system cache folder.
 - Never write to the game folder.
 - Treat every file as untrusted input, the game's included. Check sizes and offsets before using them.
 - Region files are shared with Meteor. Do not rename fields or change their shape without agreement in an
@@ -137,8 +139,7 @@ running.
 ### Square Enix data
 
 Never commit game files or anything extracted from them: models, textures, maps, sounds, collision or navmesh
-exports. Don't paste them into issues or pull requests. `data/` holds only zone and class names and spawn
-points from Meteor's database.
+exports. Don't paste them into issues or pull requests.
 
 ### Size and memory
 

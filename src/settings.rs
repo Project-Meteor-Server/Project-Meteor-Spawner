@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 )]
 pub struct Settings {
     pub game_dir: String,
+    pub sql_dir: String,
     pub regions_dir: String,
     pub navdraw_dir: String,
     pub maps_dir: String,
@@ -22,14 +23,22 @@ pub struct Folder {
     pub get: fn(&mut Settings) -> &mut String,
 }
 
-pub const FOLDERS: [Folder; 4] = [
+pub const FOLDERS: [Folder; 5] = [
     Folder {
         name: "Game",
-        hint: "The FINAL FANTASY XIV 1.x folder that holds client/ and data/. Zones, their \
-               collision and monsters are read from it.",
+        hint: "The FINAL FANTASY XIV 1.x folder that holds client/ and data/. Zones and \
+               their collision are read from it.",
         required: true,
         env: "SPAWNER_GAME_DIR",
         get: |s| &mut s.game_dir,
+    },
+    Folder {
+        name: "Server data",
+        hint: "Meteor's Data/sql folder. Zones, monsters and their old spawn points are read \
+               from its SQL files and seeds.",
+        required: true,
+        env: "SPAWNER_SQL_DIR",
+        get: |s| &mut s.sql_dir,
     },
     Folder {
         name: "Regions",
@@ -107,6 +116,7 @@ pub fn workspace_defaults() -> Settings {
     };
     Settings {
         game_dir: dir("retail/FINAL FANTASY XIV"),
+        sql_dir: dir("meteor-develop/Data/sql"),
         regions_dir: dir("meteor-develop/Data/spawn_regions"),
         navdraw_dir: dir("navmeshes/draw"),
         maps_dir: dir("sqwt-web/out/map"),
@@ -153,6 +163,7 @@ mod tests {
         };
         let defaults = Settings {
             game_dir: "/default/game".into(),
+            sql_dir: "/default/sql".into(),
             maps_dir: "/default/maps".into(),
             navdraw_dir: "/default/nav".into(),
             ..Default::default()

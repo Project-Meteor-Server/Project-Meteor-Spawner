@@ -40,7 +40,7 @@ what the server spawns.
 
 - **Rust 1.95 or newer.**
 - **Your own copy of FINAL FANTASY XIV 1.23b.** The app ships no game data.
-- **A Project Meteor checkout,** for its `Data/spawn_regions` folder.
+- **A Project Meteor checkout,** for its `Data/sql` and `Data/spawn_regions` folders.
 - **On Linux:** `libxkbcommon-dev`, `libwayland-dev` and `pkg-config`.
 
 ## Build and run
@@ -60,6 +60,7 @@ The app opens Settings and asks where things are:
 | Folder    | Needed | What it is                                                             |
 | --------- | ------ | ---------------------------------------------------------------------- |
 | Game      | yes    | The FINAL FANTASY XIV 1.x install, the folder with `client/` and `data/`. The zones and their collision are read from it. |
+| Server data | yes  | Meteor's `Data/sql`. The zone list, monsters and old spawn points are read from its SQL files and seeds. |
 | Regions   | yes    | Where region files are read and saved: Meteor's `Data/spawn_regions`.  |
 | Navmesh   | no     | Draw files from `navgen export-draw`. Not used yet.                    |
 | Maps      | no     | Zone map images. Not used yet.                                         |
@@ -69,11 +70,16 @@ You can also set a folder with an environment variable. A folder saved in Settin
 | Folder    | Variable                |
 | --------- | ----------------------- |
 | Game      | `SPAWNER_GAME_DIR`      |
+| Server data | `SPAWNER_SQL_DIR`     |
 | Regions   | `SPAWNER_REGIONS_DIR`   |
 | Navmesh   | `SPAWNER_NAVDRAW_DIR`   |
 | Maps      | `SPAWNER_MAPS_DIR`      |
 
 To try the app without touching your server's files, point Regions at a copy of `Data/spawn_regions`.
+
+The app replays the SQL files in memory, the way a fresh import would: the dumps in name order, then the seeds
+in `seed/`, leaving out rollbacks. It needs no database server. What it reads is kept in the system cache
+folder (`meteor-spawner/catalog.json`) and read again only when an SQL file changes.
 
 ## Using it
 
@@ -181,7 +187,9 @@ src/
   app/          The 3D view, the panels and the dialogs
   regions.rs    Region files: read, edit, write
   ground.rs     Collision triangles: ray picks and ground height
-  job.rs        A zone load's steps and progress
+  job.rs        A load's steps and progress
+  data.rs       Zones, monsters and old spawn points from Meteor's SQL files, and their cache
+  sql.rs        Replays SQL files into tables in memory
   drape.rs      Lays a region onto the ground
   camera.rs     Fly camera
   theme.rs      Colors, fonts, icons, motion and shared widgets
@@ -190,7 +198,6 @@ src/
   zonegfx.rs    Draws the zone with the game's materials, and the sky behind it
   xiv/          Game file readers and the shader translator
 assets/         Fonts and icons, built into the app
-data/           Zone and class names and legacy spawn points, built into the app
 ```
 
 ## Credits

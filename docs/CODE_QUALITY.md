@@ -116,10 +116,11 @@ Before adding a dependency, check if the standard library or a crate we already 
 
 ## Files and folders
 
-The app reads the game install and a few data folders, and writes region files. These rules keep it from
-touching anything else.
+The app reads the game install and a few data folders, and writes region files and one cache file. These
+rules keep it from touching anything else.
 
-- Read only inside the folders set in Settings. Write only region files, and only inside the Regions folder.
+- Read only inside the folders set in Settings. Write only region files, and only inside the Regions folder,
+  and the catalog cache, and only inside the app's folder in the system cache folder.
 - Treat every file as untrusted, the game's included. Check lengths, offsets and counts before using them. A
   bad file gives an error in the window, never a crash or a huge allocation.
 - Never write to the game folder.
@@ -170,9 +171,9 @@ cargo build --release --locked
 ls -lh target/release/meteor-spawner
 ```
 
-Baseline (macOS arm64, 2026-12-05): the release binary is 5.9 MB, and the app uses about 235 MB with Lower La
+Baseline (macOS arm64, 2026-12-05): the release binary is 5.6 MB, and the app uses about 235 MB with Lower La
 Noscea (zone 128, 942,000 collision triangles, 101 regions, the drawn map's 749 parts and 121 textures) open
-and idle, and about 290 MB at most while it loads. A change that makes the release
+and idle, and about 290 MB at most while it loads. The catalog cache is about 0.6 MB. A change that makes the release
 binary bigger must say by how much, and why, in the pull request.
 
 ### Disk size

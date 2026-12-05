@@ -9,6 +9,7 @@ mod ground;
 mod job;
 mod regions;
 mod settings;
+mod sql;
 mod theme;
 mod xiv;
 mod zone;

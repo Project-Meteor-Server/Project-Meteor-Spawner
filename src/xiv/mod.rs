@@ -8,9 +8,11 @@ pub mod layout;
 pub mod model;
 pub mod sedb;
 pub mod shader;
+pub mod sheet;
 pub mod texture;
 pub mod timeline;
 pub mod weather;
+pub mod zonemap;
 
 #[derive(Clone, Copy)]
 pub struct Bytes<'a>(pub &'a [u8]);

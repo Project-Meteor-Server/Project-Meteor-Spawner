@@ -19,6 +19,7 @@ use egui::{Align2, CornerRadius, Key, Margin, Rect, RichText, Stroke, Ui};
 use glam::Vec3;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
+use std::fmt::Write as _;
 use std::path::Path;
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Arc;
@@ -138,6 +139,7 @@ struct Flight {
 enum Msg {
     Ground(u64, Result<(Ground, Doc), String>),
     Progress(u64, Status),
+    Catalog(u64, Result<Catalog, String>),
     // The last message of a load. `None` when there is no map to draw.
     Drawn(u64, Option<Result<Scene, String>>),
 }
@@ -224,15 +226,9 @@ impl App {
         let gfx = Gfx::new(&rs.device, rs.target_format, kit.clone());
         rs.renderer.write().callback_resources.insert(gfx);
 
-        let catalog = Catalog::load();
         let settings = settings::load();
         let prefs = Prefs::load();
         motion::set_reduced(&cc.egui_ctx, prefs.reduce_motion);
-        let zone_id = if catalog.zone(prefs.zone).is_some() {
-            prefs.zone
-        } else {
-            catalog.zones.first().map_or(0, |z| z.id)
-        };
         let (tx, rx) = channel();
         let mut camera = Camera::default();
         camera.speed = prefs
@@ -240,12 +236,12 @@ impl App {
             .clamp(crate::camera::SPEED_MIN, crate::camera::SPEED_MAX);
         let mut app = App {
             rs,
-            catalog,
+            catalog: Catalog::default(),
             settings_draft: (!settings.missing().is_empty()).then(|| settings.clone()),
             settings,
+            zone_id: prefs.zone,
             saved_prefs: prefs.clone(),
             prefs,
-            zone_id,
             loading: None,
             loads: 0,
             card: Card {
@@ -284,7 +280,7 @@ impl App {
             settings_error: String::new(),
             quitting: false,
         };
-        app.load_zone(&cc.egui_ctx);
+        app.load_catalog(&cc.egui_ctx);
         Ok(app)
     }
 
@@ -309,8 +305,75 @@ impl App {
 
     // ---- Zone load ----
 
-    fn load_zone(&mut self, ctx: &egui::Context) {
-        // Unload first: the old zone's meshes, textures and collision go before the new ones come.
+    // Starts a load whose progress the loading card shows, stopping the one before.
+    fn start(&mut self, ctx: &egui::Context, title: String, first: Step) -> (u64, Job) {
+        if let Some(old) = self.loading.take() {
+            old.job.cancel();
+        }
+        self.loads += 1;
+        let id = self.loads;
+        let job = Job::new({
+            let (tx, ctx) = (self.tx.clone(), ctx.clone());
+            move |status| {
+                let _ = tx.send(Msg::Progress(id, status));
+                ctx.request_repaint();
+            }
+        });
+        self.loading = Some(Loading {
+            id,
+            job: job.clone(),
+        });
+        self.card = Card {
+            title,
+            status: Status {
+                step: first,
+                done: 0,
+                total: 0,
+            },
+        };
+        self.status = self.card.title.clone();
+        (id, job)
+    }
+
+    // Reads the zones and monsters from the server data, then loads the zone last open.
+    fn load_catalog(&mut self, ctx: &egui::Context) {
+        self.unload();
+        let (game, sql) = (&self.settings.game_dir, &self.settings.sql_dir);
+        if game.is_empty() || sql.is_empty() {
+            self.status = "Set the game and server data folders in Settings".into();
+            return;
+        }
+        let (game, sql) = (
+            std::path::PathBuf::from(game),
+            std::path::PathBuf::from(sql),
+        );
+        let (id, job) = self.start(ctx, "Reading the server data".into(), Step::Data);
+        let (tx, ctx) = (self.tx.clone(), ctx.clone());
+        std::thread::spawn(move || {
+            let catalog = crate::data::load(&game, &sql, &job);
+            if !job.cancelled() {
+                let _ = tx.send(Msg::Catalog(id, catalog));
+                ctx.request_repaint();
+            }
+        });
+    }
+
+    fn show_catalog(&mut self, ctx: &egui::Context, result: Result<Catalog, String>) {
+        self.loading = None;
+        match result {
+            Ok(catalog) => {
+                self.catalog = catalog;
+                if self.catalog.zone(self.zone_id).is_none() {
+                    self.zone_id = self.catalog.zones.first().map_or(0, |z| z.id);
+                }
+                self.load_zone(ctx);
+            }
+            Err(e) => self.status = format!("The server data can't be read: {e}"),
+        }
+    }
+
+    // The old zone's meshes, textures and collision go before the new ones come.
+    fn unload(&mut self) {
         if let Some(old) = self.loading.take() {
             old.job.cancel();
         }
@@ -330,36 +393,15 @@ impl App {
             g.set_terrain(&self.rs.device, None);
             g.set_zone(None);
         });
+    }
+
+    fn load_zone(&mut self, ctx: &egui::Context) {
+        self.unload();
         let Some(zone) = self.zone().cloned() else {
             return;
         };
         self.prefs.zone = zone.id;
-        if self.settings.game_dir.is_empty() {
-            self.status = "Set the game folder in Settings to load a zone".into();
-            return;
-        }
-        self.loads += 1;
-        let id = self.loads;
-        let job = Job::new({
-            let (tx, ctx) = (self.tx.clone(), ctx.clone());
-            move |status| {
-                let _ = tx.send(Msg::Progress(id, status));
-                ctx.request_repaint();
-            }
-        });
-        self.loading = Some(Loading {
-            id,
-            job: job.clone(),
-        });
-        self.card = Card {
-            title: format!("Loading {}", zone.title()),
-            status: Status {
-                step: Step::Collision,
-                done: 0,
-                total: 0,
-            },
-        };
-        self.status = self.card.title.clone();
+        let (id, job) = self.start(ctx, format!("Loading {}", zone.title()), Step::Collision);
         let regions = (!self.settings.regions_dir.is_empty())
             .then(|| Path::new(&self.settings.regions_dir).join(zone.region_file()));
         let (tx, ctx) = (self.tx.clone(), ctx.clone());
@@ -399,11 +441,12 @@ impl App {
         });
     }
 
-    fn poll_loader(&mut self) {
+    fn poll_loader(&mut self, ctx: &egui::Context) {
         while let Ok(msg) = self.rx.try_recv() {
             let current = self.loading.as_ref().map(|l| l.id);
             match msg {
                 Msg::Progress(id, status) if Some(id) == current => self.card.status = status,
+                Msg::Catalog(id, result) if Some(id) == current => self.show_catalog(ctx, result),
                 Msg::Ground(id, result) if Some(id) == current => self.show_ground(result),
                 Msg::Drawn(id, drawn) if Some(id) == current => {
                     self.loading = None;
@@ -460,14 +503,21 @@ impl App {
         let regions = self.doc.as_ref().map_or(0, |d| d.regions.len());
         match drawn {
             Ok(scene) => {
-                self.status = if scene.skipped == 0 {
-                    format!("{name}: {regions} regions")
-                } else {
-                    format!(
-                        "{name}: {regions} regions. {} map parts could not be drawn",
+                self.status = format!("{name}: {regions} regions");
+                if scene.skipped > 0 {
+                    let _ = write!(
+                        self.status,
+                        ". {} map parts could not be drawn",
                         scene.skipped
-                    )
-                };
+                    );
+                }
+                if self.catalog.skipped > 0 {
+                    let _ = write!(
+                        self.status,
+                        ". {} server data statements could not be read",
+                        self.catalog.skipped
+                    );
+                }
                 self.with_gfx(|g| g.set_zone(Some(scene)));
             }
             Err(e) => self.status = format!("Showing collision only: {e}"),
@@ -679,8 +729,14 @@ impl App {
                 self.settings_draft = None;
                 self.settings_error.clear();
                 if next != self.settings {
+                    let data = (&next.game_dir, &next.sql_dir)
+                        != (&self.settings.game_dir, &self.settings.sql_dir);
                     self.settings = next;
-                    self.load_zone(ctx);
+                    if data {
+                        self.load_catalog(ctx);
+                    } else {
+                        self.load_zone(ctx);
+                    }
                 }
             }
             Err(e) => self.settings_error = e,
@@ -809,7 +865,7 @@ fn loading_card(ui: &mut Ui, rect: Rect, card: &Card, shown: f32) {
                     fill.set_width(bar.width() * filled);
                     ui.painter().rect_filled(fill, 1.0, theme::ACCENT);
                     ui.add_space(12.0);
-                    for (n, step) in Step::ALL.into_iter().enumerate() {
+                    for (n, &step) in card.status.step.steps().iter().enumerate() {
                         step_row(ui, id.with(n), step, &card.status);
                     }
                 });
@@ -818,12 +874,11 @@ fn loading_card(ui: &mut Ui, rect: Rect, card: &Card, shown: f32) {
 
 // One step of the load: a dot and its name, lit as the load reaches it.
 fn step_row(ui: &mut Ui, id: egui::Id, step: Step, status: &Status) {
-    let order = |s: Step| Step::ALL.iter().position(|&a| a == s);
     let ctx = ui.ctx().clone();
     let done = motion::toggle(
         &ctx,
         id.with("done"),
-        order(step) < order(status.step),
+        step.index() < status.step.index(),
         motion::STATE,
     );
     let now = motion::toggle(&ctx, id.with("now"), step == status.step, motion::STATE);
@@ -857,7 +912,7 @@ fn step_row(ui: &mut Ui, id: egui::Id, step: Step, status: &Status) {
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
-        self.poll_loader();
+        self.poll_loader(&ctx);
 
         if ctx.input(|i| i.viewport().close_requested()) && self.dirty && !self.quitting {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
