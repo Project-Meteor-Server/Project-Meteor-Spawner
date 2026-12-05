@@ -13,6 +13,15 @@ pub struct Zone {
     pub mesh: Option<String>,
     #[serde(default)]
     pub spawns: u32,
+    // The layout files that place the zone's visible parts.
+    #[serde(default)]
+    pub layouts: Vec<LayoutRef>,
+}
+
+#[derive(Deserialize, Clone, Debug)]
+pub struct LayoutRef {
+    // The layout file's resource id.
+    pub rid: u32,
 }
 
 impl Zone {

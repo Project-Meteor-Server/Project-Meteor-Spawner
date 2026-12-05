@@ -49,9 +49,10 @@ Meteor Spawner is a desktop editor for where monsters spawn in a FINAL FANTASY X
 the zone, lets you outline spawn regions on the ground, and writes the region files Meteor loads from
 `Data/spawn_regions`. It runs on macOS, Windows and Linux, on x86-64 and arm64.
 
-It began as the spawn region editor in the ffxiv-pc workspace's `viewer`. The zone's real geometry, monster
-models, navmesh fitting and the zone map from that editor are not in this app yet; the collision mesh stands in
-for the zone until they are.
+It began as the spawn region editor in the ffxiv-pc workspace's `viewer`. It draws the zone from the game
+folder with the game's own materials, and falls back to the collision mesh when it can't. Monster models,
+navmesh fitting and the zone map from that editor are not in this app yet. Regions are laid on the collision
+mesh, which the drawn ground follows only roughly.
 
 ### Stack
 
@@ -80,7 +81,12 @@ src/
   camera.rs     Fly camera
   theme.rs      Hairline colors, fonts, icons and shared widgets
   gfx.rs        wgpu drawing inside the egui pass
-  scene.wgsl    Shader for the zone view
+  scene.wgsl    Shader for the collision mesh and the region overlay
+  sky.wgsl      Shader for the sky behind a zone
+  zone.rs       Reads everything a zone's layout places from the game folder, and its weather
+  zonegfx.rs    Draws the zone with its own materials: textures, blending, culling
+  xiv/          Game file readers: containers, layouts, models, textures, weather timelines and their
+                curves, and the translator from the game's Direct3D 9 shader programs to WGSL
 assets/         Fonts and the icon font, built into the app, with their licenses
 data/           spawn-catalog.json and legacy-spawns.json, built into the app
 ```

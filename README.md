@@ -17,8 +17,8 @@ Open a zone, fly around it, outline spawn regions on the ground and save. The ap
 what the server spawns.
 
 - **Native.** One Rust program built on `egui` and `wgpu`. No browser engine, no runtime to install.
-- **Small.** The release binary is under 6 MB. With a large zone open it uses about 145 MB of memory, and an
-  idle window uses no CPU.
+- **Small.** The release binary is under 6 MB. With a large zone open and drawn it uses about 300 MB of memory,
+  and an idle window uses no CPU.
 - **Offline.** It makes no network requests.
 - **Careful with your files.** It reads only the folders you give it and writes only region files. It never
   writes to the game folder.
@@ -141,9 +141,11 @@ agreeing it in an issue first.
 
 ## What is not done yet
 
-The collision mesh stands in for the zone for now. Still to come:
+The zone is drawn from your game files with its own textures and the game's own shader programs, lit by its
+region's clear weather at 10:00: the sun, fog and environment map come from the game's weather files. The sky
+behind the zone is that environment map, not the game's sky dome, and there are no clouds, sun disc, glare or
+sun shadows yet. Still to come:
 
-- The zone's real geometry, drawn from the game files
 - Monster models
 - Fitting regions to walkable ground with the navmesh
 - The zone map
@@ -186,6 +188,9 @@ src/
   camera.rs     Fly camera
   theme.rs      Colors, fonts, icons, motion and shared widgets
   gfx.rs        Drawing with wgpu
+  zone.rs       Reads the zone's models, materials and textures from the game folder
+  zonegfx.rs    Draws the zone with the game's materials, and the sky behind it
+  xiv/          Game file readers and the shader translator
 assets/         Fonts and icons, built into the app
 data/           Zone and class names and legacy spawn points, built into the app
 ```

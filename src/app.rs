@@ -12,6 +12,7 @@ use crate::ground::{self, Ground};
 use crate::regions::{centroid, Doc, Region};
 use crate::settings::{self, Settings};
 use crate::theme::{self, motion};
+use crate::zonegfx::{Kit, Scene};
 use eframe::egui_wgpu::RenderState;
 use egui::{Align2, CornerRadius, Key, Margin, Rect, RichText, Stroke, Ui};
 use glam::Vec3;
@@ -137,6 +138,14 @@ struct Loaded {
     result: Result<(Ground, Doc), String>,
 }
 
+// What the loader thread reports. Each carries the zone it is about, since the person may have
+// moved on to another one.
+enum Msg {
+    Ground(Loaded),
+    Progress(u32, String),
+    Drawn(u32, Result<Scene, String>),
+}
+
 struct Label {
     text: String,
     pos: Vec3,
@@ -162,8 +171,9 @@ pub struct App {
 
     zone_id: u32,
     loading: Option<(u32, String)>,
-    tx: Sender<Loaded>,
-    rx: Receiver<Loaded>,
+    tx: Sender<Msg>,
+    rx: Receiver<Msg>,
+    kit: Kit,
     ground: Option<Arc<Ground>>,
     doc: Option<Doc>,
     dirty: bool,
@@ -200,7 +210,8 @@ impl App {
             .wgpu_render_state
             .clone()
             .ok_or("This computer has no graphics adapter the app can draw with.")?;
-        let gfx = Gfx::new(&rs.device, rs.target_format);
+        let kit = Kit::new(&rs.device, &rs.queue, rs.target_format);
+        let gfx = Gfx::new(&rs.device, rs.target_format, kit.clone());
         rs.renderer.write().callback_resources.insert(gfx);
 
         let catalog = Catalog::load();
@@ -228,6 +239,7 @@ impl App {
             loading: None,
             tx,
             rx,
+            kit,
             ground: None,
             doc: None,
             dirty: false,
@@ -291,7 +303,10 @@ impl App {
         self.labels.clear();
         self.draped.clear();
         self.scene_stale = true;
-        self.with_gfx(|g| g.set_terrain(&self.rs.device, None));
+        self.with_gfx(|g| {
+            g.set_terrain(&self.rs.device, None);
+            g.set_zone(None);
+        });
         let Some(zone) = self.zone().cloned() else {
             return;
         };
@@ -306,6 +321,12 @@ impl App {
         let regions = (!self.settings.regions_dir.is_empty())
             .then(|| Path::new(&self.settings.regions_dir).join(zone.region_file()));
         let (tx, ctx) = (self.tx.clone(), ctx.clone());
+        let game = std::path::PathBuf::from(&self.settings.game_dir);
+        let (kit, device, queue) = (
+            self.kit.clone(),
+            self.rs.device.clone(),
+            self.rs.queue.clone(),
+        );
         std::thread::spawn(move || {
             let result = (|| {
                 let bytes = read_capped(&collision, MAX_COLLISION_BYTES)?;
@@ -321,16 +342,46 @@ impl App {
                 };
                 Ok((Ground::new(positions, indices), doc))
             })();
-            let _ = tx.send(Loaded {
+            let loaded = result.is_ok();
+            let _ = tx.send(Msg::Ground(Loaded {
                 zone: zone.id,
                 result,
+            }));
+            ctx.request_repaint();
+            if !loaded || game.as_os_str().is_empty() || zone.layouts.is_empty() {
+                return;
+            }
+            let layouts: Vec<u32> = zone.layouts.iter().map(|l| l.rid).collect();
+            let progress = |text: String| {
+                let _ = tx.send(Msg::Progress(zone.id, text));
+                ctx.request_repaint();
+            };
+            let drawn = crate::zone::load(&game, &layouts, &progress).map(|parts| {
+                progress("Preparing the map for drawing".to_owned());
+                kit.build(&device, &queue, &parts)
             });
+            let _ = tx.send(Msg::Drawn(zone.id, drawn));
             ctx.request_repaint();
         });
     }
 
     fn poll_loader(&mut self) {
-        while let Ok(loaded) = self.rx.try_recv() {
+        while let Ok(msg) = self.rx.try_recv() {
+            let loaded = match msg {
+                Msg::Ground(loaded) => loaded,
+                Msg::Progress(zone, text) => {
+                    if zone == self.zone_id {
+                        self.status = text;
+                    }
+                    continue;
+                }
+                Msg::Drawn(zone, drawn) => {
+                    if zone == self.zone_id {
+                        self.show_zone(drawn);
+                    }
+                    continue;
+                }
+            };
             if loaded.zone != self.zone_id {
                 continue;
             }
@@ -367,6 +418,25 @@ impl App {
                 Err(e) => self.status = format!("Zone load failed: {e}"),
             }
             self.scene_stale = true;
+        }
+    }
+
+    fn show_zone(&mut self, drawn: Result<Scene, String>) {
+        let name = self.zone().map(|z| z.name.clone()).unwrap_or_default();
+        let regions = self.doc.as_ref().map_or(0, |d| d.regions.len());
+        match drawn {
+            Ok(scene) => {
+                self.status = if scene.skipped == 0 {
+                    format!("{name}: {regions} regions")
+                } else {
+                    format!(
+                        "{name}: {regions} regions. {} map parts could not be drawn",
+                        scene.skipped
+                    )
+                };
+                self.with_gfx(|g| g.set_zone(Some(scene)));
+            }
+            Err(e) => self.status = format!("Showing collision only: {e}"),
         }
     }
 

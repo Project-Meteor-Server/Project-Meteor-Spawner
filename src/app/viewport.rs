@@ -173,7 +173,10 @@ impl App {
             height: [ground.min[1], ground.max[1], 0.0, 0.0],
             viewport: [pixels.x, pixels.y, 0.0, 0.0],
         };
-        self.with_gfx(|g| g.set_globals(&self.rs.queue, &globals));
+        self.with_gfx(|g| {
+            g.set_globals(&self.rs.queue, &globals);
+            g.set_frame(&self.rs.queue, &self.camera, view.aspect);
+        });
         ui.painter()
             .add(egui_wgpu::Callback::new_paint_callback(view.rect, Draw));
     }

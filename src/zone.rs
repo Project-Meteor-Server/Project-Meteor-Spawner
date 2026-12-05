@@ -1,0 +1,406 @@
+// A zone as the game draws it: every placed part with its mesh, its material's own programs,
+// its settings and its textures, read from the game folder and made ready for the GPU.
+
+use crate::xiv::model::{self, Attribute, Packing, Surface};
+use crate::xiv::shader::{self, Semantic};
+use crate::xiv::texture::{self, Format};
+use crate::xiv::weather::{self, Light, Weather};
+use crate::xiv::{layout::Layout, resource_path, sedb, timeline};
+use glam::Mat4;
+use std::collections::HashMap;
+use std::path::Path;
+
+// Biggest file the loader will read whole. The largest layout is about 10 MB.
+const MAX_FILE_BYTES: u64 = 256 << 20;
+const MAX_TEXTURE_BYTES: usize = 768 << 20;
+const MAX_PARTS: usize = 20_000;
+const MAX_SHADERS: usize = 512;
+// Mid-morning: the sun is high, but still lights the sides of things.
+const HOUR: f32 = 10.0;
+
+// The three rows of a placement's matrix, as the vertex programs read them.
+pub const PLACEMENT: [Semantic; 3] = [
+    Semantic {
+        usage: shader::BLEND_INDICES,
+        index: 0,
+    },
+    Semantic {
+        usage: shader::TEXCOORD,
+        index: 6,
+    },
+    Semantic {
+        usage: shader::TEXCOORD,
+        index: 7,
+    },
+];
+
+pub struct Image {
+    pub width: u32,
+    pub height: u32,
+    pub format: Format,
+    // 1, or 6 for a cube.
+    pub faces: u32,
+    // How many sizes of each face `data` holds, largest first, each half the one before. The
+    // faces follow one another.
+    pub levels: u32,
+    pub data: Vec<u8>,
+}
+
+// One compiled pair of programs together with the vertex layout it was built for.
+pub struct Shader {
+    pub source: String,
+    pub stride: usize,
+    // Location, packing and offset of each mesh value the vertex program reads.
+    pub mesh_inputs: Vec<(u32, Packing, usize)>,
+    // Locations of the three placement rows, where the program reads them.
+    pub placement_inputs: [Option<u32>; 3],
+    pub textures: usize,
+}
+
+pub struct Part {
+    pub shader: usize,
+    pub surface: Surface,
+    pub vertices: Vec<u8>,
+    pub indices: Vec<u16>,
+    // Which of the zone's placement lists says where this part stands.
+    pub placements: usize,
+    pub constants: Vec<[f32; 4]>,
+    // Index into the zone's images for each of the shader's textures.
+    pub textures: Vec<Option<usize>>,
+}
+
+#[derive(Default, Debug)]
+pub struct Stats {
+    pub placements: usize,
+    pub models: usize,
+    pub missing: usize,
+    pub skipped: usize,
+    pub triangles: usize,
+}
+
+#[derive(Default)]
+pub struct Zone {
+    pub parts: Vec<Part>,
+    pub shaders: Vec<Shader>,
+    pub images: Vec<Image>,
+    // One list per model: the matrix rows of every place it stands.
+    pub placements: Vec<Vec<[[f32; 4]; 3]>>,
+    // The weather's light at the hour shown, and its environment map among `images`.
+    pub light: Light,
+    pub env: Option<usize>,
+    pub stats: Stats,
+}
+
+fn read(path: &Path) -> Result<Vec<u8>, String> {
+    let name = path.display();
+    let size = std::fs::metadata(path)
+        .map_err(|e| format!("{name}: {e}"))?
+        .len();
+    if size > MAX_FILE_BYTES {
+        return Err(format!("{name} is too big to be what it should be"));
+    }
+    std::fs::read(path).map_err(|e| format!("{name}: {e}"))
+}
+
+#[derive(PartialEq, Eq, Hash)]
+struct ShaderKey {
+    vs: u64,
+    ps: u64,
+    stride: usize,
+    attributes: Vec<Attribute>,
+}
+
+struct Loader<'a> {
+    game: &'a Path,
+    zone: Zone,
+    shaders: HashMap<ShaderKey, Option<(usize, shader::Wgsl)>>,
+    images: HashMap<u32, Option<usize>>,
+    image_bytes: usize,
+}
+
+impl Loader<'_> {
+    fn image(&mut self, id: u32) -> Option<usize> {
+        if let Some(known) = self.images.get(&id) {
+            return *known;
+        }
+        let loaded = (|| {
+            let bytes = read(&resource_path(self.game, id)).ok()?;
+            let res = sedb::parse(&bytes).ok()?;
+            let t = texture::first(&res)?;
+            let data = t.levels.concat();
+            if self.image_bytes + data.len() > MAX_TEXTURE_BYTES {
+                return None;
+            }
+            Some(Image {
+                width: t.width,
+                height: t.height,
+                format: t.format,
+                faces: t.faces as u32,
+                levels: (t.levels.len() / t.faces) as u32,
+                data,
+            })
+        })();
+        let index = loaded.map(|image| {
+            self.image_bytes += image.data.len();
+            self.zone.images.push(image);
+            self.zone.images.len() - 1
+        });
+        self.images.insert(id, index);
+        index
+    }
+
+    fn shader(&mut self, mesh: &model::Mesh, material: &model::Material) -> Option<usize> {
+        let (vs, ps) = material.programs.as_ref()?;
+        let key = ShaderKey {
+            vs: vs.hash,
+            ps: ps.hash,
+            stride: mesh.stride,
+            attributes: mesh.attributes.clone(),
+        };
+        if !self.shaders.contains_key(&key) {
+            let built = (self.zone.shaders.len() < MAX_SHADERS)
+                .then(|| {
+                    let has = |s: Semantic| {
+                        PLACEMENT.contains(&s) || mesh.attributes.iter().any(|a| a.semantic == s)
+                    };
+                    shader::translate(vs, ps, &has).ok()
+                })
+                .flatten()
+                .map(|wgsl| {
+                    let find = |s: Semantic| {
+                        wgsl.inputs
+                            .iter()
+                            .find(|i| i.semantic == s)
+                            .map(|i| i.location)
+                    };
+                    self.zone.shaders.push(Shader {
+                        source: wgsl.source.clone(),
+                        stride: mesh.stride,
+                        mesh_inputs: mesh
+                            .attributes
+                            .iter()
+                            .filter_map(|a| Some((find(a.semantic)?, a.packing, a.offset)))
+                            .collect(),
+                        placement_inputs: PLACEMENT.map(find),
+                        textures: wgsl.textures.len(),
+                    });
+                    (self.zone.shaders.len() - 1, wgsl)
+                });
+            self.shaders.insert(key, built);
+            return self.shader(mesh, material);
+        }
+        self.shaders.get(&key)?.as_ref().map(|(i, _)| *i)
+    }
+
+    // The clear-weather sky of the region `layout` belongs to.
+    fn weather(&mut self, layout: u32) -> Option<()> {
+        let table = read(&resource_path(self.game, weather::REGION_TABLE)).ok()?;
+        let id = weather::weather_layout(&table, layout)?;
+        let bytes = read(&resource_path(self.game, id)).ok()?;
+        let layout = Layout::parse(&bytes).ok()?;
+        let weather = Weather::read(&timeline::parse(layout.timeline(weather::OUTDOOR)?)?);
+        self.zone.light = weather.at(HOUR);
+        let name = weather.env_map(HOUR)?;
+        self.zone.env = self.image(layout.env_map(name)?);
+        Some(())
+    }
+
+    fn model(&mut self, id: u32, placed: &[Mat4], textures: &HashMap<String, u32>) {
+        let Ok(bytes) = read(&resource_path(self.game, id)) else {
+            self.zone.stats.missing += 1;
+            return;
+        };
+        let Ok(res) = sedb::parse(&bytes) else {
+            self.zone.stats.missing += 1;
+            return;
+        };
+        let mut model = model::parse(&res);
+        let meshes = std::mem::take(&mut model.meshes);
+        self.zone.stats.models += 1;
+        let rows = placed
+            .iter()
+            .map(|m| [0, 1, 2].map(|row| m.row(row).to_array()))
+            .collect();
+        self.zone.placements.push(rows);
+        let placements = self.zone.placements.len() - 1;
+        for mesh in meshes {
+            // "toumei" (transparent) materials are invisible helpers.
+            let material = model
+                .material(&mesh.material)
+                .filter(|m| !m.name.to_lowercase().contains("toumei"));
+            let shader = material.and_then(|m| self.shader(&mesh, m));
+            let (Some(material), Some(shader)) = (material, shader) else {
+                self.zone.stats.skipped += 1;
+                continue;
+            };
+            if self.zone.parts.len() >= MAX_PARTS {
+                self.zone.stats.skipped += 1;
+                continue;
+            }
+            let key = self.shaders.iter().find_map(|(_, v)| {
+                v.as_ref()
+                    .filter(|(i, _)| *i == shader)
+                    .map(|(_, w)| (w.constants.clone(), w.textures.clone(), w.constant_len()))
+            });
+            let Some((names, samplers, len)) = key else {
+                continue;
+            };
+            // One more than the material's own: see the end of `shader::translate`.
+            let mut constants = vec![[0.0; 4]; len + 1];
+            let solid = if material.surface.blends() { 0.0 } else { 1.0 };
+            constants[len] = [material.cutoff, solid, 0.0, 0.0];
+            let mut at = 0;
+            for (name, count) in &names {
+                let value = match name.as_str() {
+                    "ModelBBoxScale" => Some([mesh.scale[0], mesh.scale[1], mesh.scale[2], 0.0]),
+                    "ModelBBoxOffSet" => {
+                        Some([mesh.offset[0], mesh.offset[1], mesh.offset[2], 0.0])
+                    }
+                    _ => material.params.iter().find(|p| &p.0 == name).map(|p| p.1),
+                };
+                if let Some(value) = value {
+                    constants[at] = value;
+                }
+                at += count;
+            }
+            let images = samplers
+                .iter()
+                .map(|sampler| {
+                    let name = &material.textures.iter().find(|t| &t.0 == sampler)?.1;
+                    self.image(*textures.get(name)?)
+                })
+                .collect();
+            self.zone.stats.triangles += mesh.indices.len() / 3 * placed.len();
+            self.zone.parts.push(Part {
+                shader,
+                surface: material.surface,
+                vertices: mesh.vertices,
+                indices: mesh.indices,
+                placements,
+                constants,
+                textures: images,
+            });
+        }
+    }
+}
+
+// Reads everything a zone's layouts place. `progress` is told what is being read.
+pub fn load(game: &Path, layouts: &[u32], progress: &dyn Fn(String)) -> Result<Zone, String> {
+    let mut loader = Loader {
+        game,
+        zone: Zone::default(),
+        shaders: HashMap::new(),
+        images: HashMap::new(),
+        image_bytes: 0,
+    };
+    let mut models: Vec<(u32, Vec<Mat4>, usize)> = Vec::new();
+    let mut index: HashMap<u32, usize> = HashMap::new();
+    let mut texture_maps = Vec::new();
+    for &id in layouts {
+        progress("Reading the zone's layout".to_owned());
+        let bytes = read(&resource_path(game, id))?;
+        let layout = Layout::parse(&bytes)?;
+        texture_maps.push(layout.textures());
+        for p in layout.placements() {
+            let at = *index.entry(p.model).or_insert_with(|| {
+                models.push((p.model, Vec::new(), texture_maps.len() - 1));
+                models.len() - 1
+            });
+            models[at].1.push(p.matrix);
+            loader.zone.stats.placements += 1;
+        }
+    }
+    if let Some(&first) = layouts.first() {
+        progress("Reading the sky".to_owned());
+        loader.weather(first);
+    }
+    let total = models.len();
+    for (n, (id, placed, map)) in models.into_iter().enumerate() {
+        if n % 16 == 0 {
+            progress(format!("Reading map parts: {n} of {total}"));
+        }
+        loader.model(id, &placed, &texture_maps[map]);
+    }
+    // In layer order; within a layer, parts that share a program follow one another.
+    loader
+        .zone
+        .parts
+        .sort_by_key(|p| (p.surface.layer, p.shader));
+    Ok(loader.zone)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use eframe::egui_wgpu::wgpu::naga;
+
+    // Checks every program of a real zone. Runs only where a game folder is set, for example:
+    //   SPAWNER_GAME_DIR=... SPAWNER_TEST_LAYOUT=0x29d90003 cargo test real_zone -- --nocapture
+    #[test]
+    #[allow(
+        clippy::print_stdout,
+        reason = "reports what it found when run by hand"
+    )]
+    fn real_zone_programs_translate() {
+        let (Ok(game), Ok(layout)) = (
+            std::env::var("SPAWNER_GAME_DIR"),
+            std::env::var("SPAWNER_TEST_LAYOUT"),
+        ) else {
+            return;
+        };
+        let id = u32::from_str_radix(layout.trim_start_matches("0x"), 16).unwrap();
+        let zone = load(Path::new(&game), &[id], &|_| {}).unwrap();
+        println!(
+            "{:?}: {} parts, {} shaders, {} images",
+            zone.stats,
+            zone.parts.len(),
+            zone.shaders.len(),
+            zone.images.len()
+        );
+        let unbound = zone
+            .parts
+            .iter()
+            .map(|p| p.textures.iter().filter(|t| t.is_none()).count())
+            .sum::<usize>();
+        let bound = zone.parts.iter().map(|p| p.textures.len()).sum::<usize>();
+        println!("{unbound} of {bound} texture slots have no image");
+        let mesh_bytes: usize = zone
+            .parts
+            .iter()
+            .map(|p| p.vertices.len() + p.indices.len() * 2)
+            .sum();
+        let image_bytes: usize = zone.images.iter().map(|i| i.data.len()).sum();
+        println!(
+            "meshes {} MB, images {} MB",
+            mesh_bytes >> 20,
+            image_bytes >> 20
+        );
+        println!("light {:?}, environment map {:?}", zone.light, zone.env);
+        let mut bad = 0;
+        for (i, s) in zone.shaders.iter().enumerate() {
+            let checked = naga::front::wgsl::parse_str(&s.source)
+                .map_err(|e| e.emit_to_string(&s.source))
+                .and_then(|module| {
+                    naga::valid::Validator::new(
+                        naga::valid::ValidationFlags::all(),
+                        naga::valid::Capabilities::all(),
+                    )
+                    .validate(&module)
+                    .map_err(|e| format!("{e:?}"))
+                });
+            if let Err(e) = checked {
+                bad += 1;
+                if bad == 1 {
+                    println!("shader {i}:\n{e}\n{}", s.source);
+                }
+            }
+        }
+        assert_eq!(
+            bad,
+            0,
+            "{bad} of {} programs are not valid",
+            zone.shaders.len()
+        );
+        assert!(zone.stats.models > 0);
+    }
+}

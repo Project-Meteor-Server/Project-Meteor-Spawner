@@ -1,5 +1,7 @@
 // Draws the zone into the egui render pass: collision mesh, region fill, lines and handles.
 
+use crate::camera::Camera;
+use crate::zonegfx::{Kit, Scene};
 use bytemuck::{Pod, Zeroable};
 use eframe::egui_wgpu::{self, wgpu};
 use wgpu::util::DeviceExt;
@@ -112,6 +114,9 @@ pub struct Gfx {
     segment_pipeline: wgpu::RenderPipeline,
     point_pipeline: wgpu::RenderPipeline,
     terrain: Option<Mesh>,
+    kit: Kit,
+    // The zone as the game draws it. While there is none, the collision mesh stands in.
+    zone: Option<Scene>,
     fills: Vec<Fill>,
     fill_colors: Dynamic,
     segments: Dynamic,
@@ -242,7 +247,7 @@ fn globals_binding(
 }
 
 impl Gfx {
-    pub fn new(device: &wgpu::Device, target: wgpu::TextureFormat) -> Gfx {
+    pub fn new(device: &wgpu::Device, target: wgpu::TextureFormat, kit: Kit) -> Gfx {
         use wgpu::PrimitiveTopology::{TriangleList, TriangleStrip};
 
         let (globals, globals_layout, globals_group) = globals_binding(device);
@@ -314,6 +319,8 @@ impl Gfx {
             globals,
             globals_group,
             terrain: None,
+            kit,
+            zone: None,
             fills: Vec::new(),
             fill_colors: Dynamic::new(device),
             segments: Dynamic::new(device),
@@ -335,6 +342,16 @@ impl Gfx {
             }),
             count: indices.len() as u32,
         });
+    }
+
+    pub fn set_zone(&mut self, zone: Option<Scene>) {
+        self.zone = zone;
+    }
+
+    // The zone's light, or a plain one when only the collision mesh is shown.
+    pub fn set_frame(&self, queue: &wgpu::Queue, camera: &Camera, aspect: f32) {
+        let light = self.zone.as_ref().map(|z| z.light).unwrap_or_default();
+        self.kit.set_frame(queue, camera, aspect, &light);
     }
 
     pub fn set_globals(&self, queue: &wgpu::Queue, globals: &Globals) {
@@ -371,8 +388,11 @@ impl Gfx {
     }
 
     fn paint(&self, pass: &mut wgpu::RenderPass<'static>) {
+        if let Some(zone) = &self.zone {
+            self.kit.paint(pass, zone);
+        }
         pass.set_bind_group(0, &self.globals_group, &[]);
-        if let Some(mesh) = &self.terrain {
+        if let Some(mesh) = self.terrain.as_ref().filter(|_| self.zone.is_none()) {
             pass.set_pipeline(&self.terrain_pipeline);
             pass.set_vertex_buffer(0, mesh.vertices.slice(..));
             pass.set_index_buffer(mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
