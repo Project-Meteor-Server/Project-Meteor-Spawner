@@ -76,6 +76,7 @@ src/
   settings.rs   The five folders: saved settings, SPAWNER_* environment variables, workspace defaults
   data.rs       Zone and actor class catalog and legacy spawn points, built into the app
   regions.rs    Region files: read, edit, write
+  job.rs        A zone load's steps and progress, and stopping it when another zone opens
   ground.rs     Collision triangles in a grid: ray picks and ground height
   drape.rs      Lays a region's fill and outline onto the collision triangles
   camera.rs     Fly camera

@@ -9,6 +9,7 @@ use crate::camera::{Camera, Pose};
 use crate::data::{ActorClass, Catalog, Zone};
 use crate::gfx::{Fill, Gfx};
 use crate::ground::{self, Ground};
+use crate::job::{Job, Status, Step};
 use crate::regions::{centroid, Doc, Region};
 use crate::settings::{self, Settings};
 use crate::theme::{self, motion};
@@ -133,17 +134,25 @@ struct Flight {
     start: Option<f64>,
 }
 
-struct Loaded {
-    zone: u32,
-    result: Result<(Ground, Doc), String>,
+// What the loader thread reports. Each carries the number of the load it is about, since the
+// person may have moved on to another zone, or come back to this one with a new load.
+enum Msg {
+    Ground(u64, Result<(Ground, Doc), String>),
+    Progress(u64, Status),
+    // The last message of a load. `None` when there is no map to draw.
+    Drawn(u64, Option<Result<Scene, String>>),
 }
 
-// What the loader thread reports. Each carries the zone it is about, since the person may have
-// moved on to another one.
-enum Msg {
-    Ground(Loaded),
-    Progress(u32, String),
-    Drawn(u32, Result<Scene, String>),
+struct Loading {
+    id: u64,
+    job: Job,
+}
+
+// What the loading card shows. Kept after the load ends so the card can fade out.
+#[derive(Clone)]
+struct Card {
+    title: String,
+    status: Status,
 }
 
 struct Label {
@@ -170,7 +179,9 @@ pub struct App {
     saved_prefs: Prefs,
 
     zone_id: u32,
-    loading: Option<(u32, String)>,
+    loading: Option<Loading>,
+    loads: u64,
+    card: Card,
     tx: Sender<Msg>,
     rx: Receiver<Msg>,
     kit: Kit,
@@ -237,6 +248,15 @@ impl App {
             prefs,
             zone_id,
             loading: None,
+            loads: 0,
+            card: Card {
+                title: String::new(),
+                status: Status {
+                    step: Step::Collision,
+                    done: 0,
+                    total: 0,
+                },
+            },
             tx,
             rx,
             kit,
@@ -291,6 +311,10 @@ impl App {
     // ---- Zone load ----
 
     fn load_zone(&mut self, ctx: &egui::Context) {
+        // Unload first: the old zone's meshes, textures and collision go before the new ones come.
+        if let Some(old) = self.loading.take() {
+            old.job.cancel();
+        }
         self.ground = None;
         self.doc = None;
         self.dirty = false;
@@ -315,8 +339,29 @@ impl App {
             self.status = "Set the collision folder in Settings to load a zone".into();
             return;
         }
+        self.loads += 1;
+        let id = self.loads;
+        let job = Job::new({
+            let (tx, ctx) = (self.tx.clone(), ctx.clone());
+            move |status| {
+                let _ = tx.send(Msg::Progress(id, status));
+                ctx.request_repaint();
+            }
+        });
+        self.loading = Some(Loading {
+            id,
+            job: job.clone(),
+        });
+        self.card = Card {
+            title: format!("Loading {}", zone.title()),
+            status: Status {
+                step: Step::Collision,
+                done: 0,
+                total: 0,
+            },
+        };
+        self.status = self.card.title.clone();
         let mesh = zone.mesh.clone().unwrap_or_default();
-        self.loading = Some((zone.id, format!("Loading {}", zone.title())));
         let collision = Path::new(&self.settings.collision_dir).join(&mesh);
         let regions = (!self.settings.regions_dir.is_empty())
             .then(|| Path::new(&self.settings.regions_dir).join(zone.region_file()));
@@ -328,6 +373,11 @@ impl App {
             self.rs.queue.clone(),
         );
         std::thread::spawn(move || {
+            let send = |msg| {
+                let _ = tx.send(msg);
+                ctx.request_repaint();
+            };
+            job.step(Step::Collision);
             let result = (|| {
                 let bytes = read_capped(&collision, MAX_COLLISION_BYTES)?;
                 let (positions, indices) = ground::parse_obj(&bytes)?;
@@ -343,82 +393,78 @@ impl App {
                 Ok((Ground::new(positions, indices), doc))
             })();
             let loaded = result.is_ok();
-            let _ = tx.send(Msg::Ground(Loaded {
-                zone: zone.id,
-                result,
-            }));
-            ctx.request_repaint();
-            if !loaded || game.as_os_str().is_empty() || zone.layouts.is_empty() {
+            send(Msg::Ground(id, result));
+            if !loaded || job.cancelled() {
+                return;
+            }
+            if game.as_os_str().is_empty() || zone.layouts.is_empty() {
+                send(Msg::Drawn(id, None));
                 return;
             }
             let layouts: Vec<u32> = zone.layouts.iter().map(|l| l.rid).collect();
-            let progress = |text: String| {
-                let _ = tx.send(Msg::Progress(zone.id, text));
-                ctx.request_repaint();
-            };
-            let drawn = crate::zone::load(&game, &layouts, &progress).map(|parts| {
-                progress("Preparing the map for drawing".to_owned());
-                kit.build(&device, &queue, &parts)
-            });
-            let _ = tx.send(Msg::Drawn(zone.id, drawn));
-            ctx.request_repaint();
+            let mut upload = |image: crate::zone::Image| kit.image(&device, &queue, &image);
+            let drawn = crate::zone::load(&game, &layouts, &job, &mut upload)
+                .map(|parts| kit.build(&device, parts, &job));
+            if !job.cancelled() {
+                send(Msg::Drawn(id, Some(drawn)));
+            }
         });
     }
 
     fn poll_loader(&mut self) {
         while let Ok(msg) = self.rx.try_recv() {
-            let loaded = match msg {
-                Msg::Ground(loaded) => loaded,
-                Msg::Progress(zone, text) => {
-                    if zone == self.zone_id {
-                        self.status = text;
-                    }
-                    continue;
-                }
-                Msg::Drawn(zone, drawn) => {
-                    if zone == self.zone_id {
+            let current = self.loading.as_ref().map(|l| l.id);
+            match msg {
+                Msg::Progress(id, status) if Some(id) == current => self.card.status = status,
+                Msg::Ground(id, result) if Some(id) == current => self.show_ground(result),
+                Msg::Drawn(id, drawn) if Some(id) == current => {
+                    self.loading = None;
+                    if let Some(drawn) = drawn {
                         self.show_zone(drawn);
                     }
-                    continue;
                 }
-            };
-            if loaded.zone != self.zone_id {
-                continue;
+                // A load the person has moved on from: what it made is dropped here.
+                _ => {}
             }
-            self.loading = None;
-            match loaded.result {
-                Ok((ground, doc)) => {
-                    self.flight = None;
-                    self.with_gfx(|g| {
-                        g.set_terrain(&self.rs.device, Some((&ground.positions, &ground.indices)));
-                    });
-                    if let Some(first) = doc.regions.first() {
-                        let c = centroid(&first.points());
-                        let y = ground
-                            .height_at(c[0] as f32, c[1] as f32, first.y_hint().map(|y| y as f32))
-                            .unwrap_or(0.0);
-                        self.camera
-                            .look_at(Vec3::new(c[0] as f32, y, c[1] as f32), 90.0);
-                    } else {
-                        let (min, max) = (Vec3::from(ground.min), Vec3::from(ground.max));
-                        self.camera.look_at(
-                            Vec3::new(
-                                f32::midpoint(min.x, max.x),
-                                max.y,
-                                f32::midpoint(min.z, max.z),
-                            ),
-                            (max.x - min.x).max(max.z - min.z) * 0.4,
-                        );
-                    }
-                    let name = self.zone().map(|z| z.name.clone()).unwrap_or_default();
-                    self.status = format!("{name}: {} regions", doc.regions.len());
-                    self.ground = Some(Arc::new(ground));
-                    self.doc = Some(doc);
-                }
-                Err(e) => self.status = format!("Zone load failed: {e}"),
-            }
-            self.scene_stale = true;
         }
+    }
+
+    fn show_ground(&mut self, result: Result<(Ground, Doc), String>) {
+        match result {
+            Ok((ground, doc)) => {
+                self.flight = None;
+                self.with_gfx(|g| {
+                    g.set_terrain(&self.rs.device, Some((&ground.positions, &ground.indices)));
+                });
+                if let Some(first) = doc.regions.first() {
+                    let c = centroid(&first.points());
+                    let y = ground
+                        .height_at(c[0] as f32, c[1] as f32, first.y_hint().map(|y| y as f32))
+                        .unwrap_or(0.0);
+                    self.camera
+                        .look_at(Vec3::new(c[0] as f32, y, c[1] as f32), 90.0);
+                } else {
+                    let (min, max) = (Vec3::from(ground.min), Vec3::from(ground.max));
+                    self.camera.look_at(
+                        Vec3::new(
+                            f32::midpoint(min.x, max.x),
+                            max.y,
+                            f32::midpoint(min.z, max.z),
+                        ),
+                        (max.x - min.x).max(max.z - min.z) * 0.4,
+                    );
+                }
+                let name = self.zone().map(|z| z.name.clone()).unwrap_or_default();
+                self.status = format!("{name}: {} regions", doc.regions.len());
+                self.ground = Some(Arc::new(ground));
+                self.doc = Some(doc);
+            }
+            Err(e) => {
+                self.loading = None;
+                self.status = format!("Zone load failed: {e}");
+            }
+        }
+        self.scene_stale = true;
     }
 
     fn show_zone(&mut self, drawn: Result<Scene, String>) {
@@ -742,27 +788,82 @@ fn floating() -> egui::Frame {
         })
 }
 
+const CARD_W: f32 = 300.0;
+
 // `shown` runs 0 to 1 as loading starts and back as it ends; the dimming follows it both ways.
-fn loading_card(ui: &mut Ui, rect: Rect, title: Option<&str>, shown: f32) {
+fn loading_card(ui: &mut Ui, rect: Rect, card: &Card, shown: f32) {
     ui.painter()
         .rect_filled(rect, 0.0, theme::SCRIM.gamma_multiply(shown));
-    let Some(title) = title else { return };
-    egui::Area::new(ui.scope_id().with("loading"))
+    let ctx = ui.ctx().clone();
+    let id = ui.scope_id().with("loading");
+    egui::Area::new(id)
         .order(egui::Order::Foreground)
         .pivot(Align2::CENTER_CENTER)
         .fixed_pos(rect.center() + egui::vec2(0.0, (1.0 - shown) * motion::RISE))
-        .show(ui.ctx(), |ui| {
+        .show(&ctx, |ui| {
             ui.multiply_opacity(shown);
             floating()
                 .inner_margin(Margin::symmetric(20, 16))
                 .show(ui, |ui| {
+                    ui.set_width(CARD_W);
                     ui.horizontal(|ui| {
-                        ui.add(egui::Spinner::new().size(18.0).color(theme::ACCENT));
-                        ui.add_space(6.0);
-                        ui.label(RichText::new(title).color(theme::TEXT_STRONG));
+                        ui.add(egui::Spinner::new().size(16.0).color(theme::ACCENT));
+                        ui.add_space(4.0);
+                        ui.label(RichText::new(&card.title).color(theme::TEXT_STRONG));
                     });
+                    ui.add_space(10.0);
+                    let filled =
+                        motion::slide(&ctx, id.with("bar"), card.status.fraction(), motion::STATE);
+                    let (bar, _) =
+                        ui.allocate_exact_size(egui::vec2(CARD_W, 2.0), egui::Sense::hover());
+                    ui.painter().rect_filled(bar, 1.0, theme::LINE_STRONG);
+                    let mut fill = bar;
+                    fill.set_width(bar.width() * filled);
+                    ui.painter().rect_filled(fill, 1.0, theme::ACCENT);
+                    ui.add_space(12.0);
+                    for (n, step) in Step::ALL.into_iter().enumerate() {
+                        step_row(ui, id.with(n), step, &card.status);
+                    }
                 });
         });
+}
+
+// One step of the load: a dot and its name, lit as the load reaches it.
+fn step_row(ui: &mut Ui, id: egui::Id, step: Step, status: &Status) {
+    let order = |s: Step| Step::ALL.iter().position(|&a| a == s);
+    let ctx = ui.ctx().clone();
+    let done = motion::toggle(
+        &ctx,
+        id.with("done"),
+        order(step) < order(status.step),
+        motion::STATE,
+    );
+    let now = motion::toggle(&ctx, id.with("now"), step == status.step, motion::STATE);
+    let text = theme::mix(
+        theme::mix(theme::TEXT_FAINT, theme::TEXT_MUTED, done),
+        theme::TEXT_STRONG,
+        now,
+    );
+    ui.horizontal(|ui| {
+        let (dot, _) = ui.allocate_exact_size(egui::vec2(14.0, 18.0), egui::Sense::hover());
+        let lit = done.max(now);
+        ui.painter().circle(
+            dot.center(),
+            3.0,
+            theme::ACCENT.gamma_multiply(lit),
+            Stroke::new(1.0, theme::mix(theme::TEXT_GHOST, theme::ACCENT, lit)),
+        );
+        ui.label(RichText::new(step.label()).size(theme::FS_SM).color(text));
+        if step == status.step && status.total > 0 {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.label(
+                    RichText::new(format!("{} of {}", status.done, status.total))
+                        .font(theme::mono(theme::FS_XS))
+                        .color(theme::TEXT_FAINT),
+                );
+            });
+        }
+    });
 }
 
 impl eframe::App for App {

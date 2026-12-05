@@ -1,6 +1,7 @@
 // A zone as the game draws it: every placed part with its mesh, its material's own programs,
 // its settings and its textures, read from the game folder and made ready for the GPU.
 
+use crate::job::{Job, Step};
 use crate::xiv::model::{self, Attribute, Packing, Surface};
 use crate::xiv::shader::{self, Semantic};
 use crate::xiv::texture::{self, Format};
@@ -78,14 +79,14 @@ pub struct Stats {
     pub triangles: usize,
 }
 
-#[derive(Default)]
-pub struct Zone {
+// `T` is what an image became when it was handed off: on the GPU, it is the uploaded texture.
+pub struct Zone<T> {
     pub parts: Vec<Part>,
     pub shaders: Vec<Shader>,
-    pub images: Vec<Image>,
+    pub images: Vec<T>,
     // One list per model: the matrix rows of every place it stands.
     pub placements: Vec<Vec<[[f32; 4]; 3]>>,
-    // The weather's light at the hour shown, and its environment map among `images`.
+    // The weather's light at the hour shown, and its environment map (a cube) among `images`.
     pub light: Light,
     pub env: Option<usize>,
     pub stats: Stats,
@@ -110,15 +111,18 @@ struct ShaderKey {
     attributes: Vec<Attribute>,
 }
 
-struct Loader<'a> {
+struct Loader<'a, T> {
     game: &'a Path,
-    zone: Zone,
+    zone: Zone<T>,
+    // Each image is handed off as soon as it is read, so the zone never holds them all at once.
+    upload: &'a mut dyn FnMut(Image) -> T,
+    faces: Vec<u32>,
     shaders: HashMap<ShaderKey, Option<(usize, shader::Wgsl)>>,
     images: HashMap<u32, Option<usize>>,
     image_bytes: usize,
 }
 
-impl Loader<'_> {
+impl<T> Loader<'_, T> {
     fn image(&mut self, id: u32) -> Option<usize> {
         if let Some(known) = self.images.get(&id) {
             return *known;
@@ -142,7 +146,8 @@ impl Loader<'_> {
         })();
         let index = loaded.map(|image| {
             self.image_bytes += image.data.len();
-            self.zone.images.push(image);
+            self.faces.push(image.faces);
+            self.zone.images.push((self.upload)(image));
             self.zone.images.len() - 1
         });
         self.images.insert(id, index);
@@ -201,7 +206,9 @@ impl Loader<'_> {
         let weather = Weather::read(&timeline::parse(layout.timeline(weather::OUTDOOR)?)?);
         self.zone.light = weather.at(HOUR);
         let name = weather.env_map(HOUR)?;
-        self.zone.env = self.image(layout.env_map(name)?);
+        self.zone.env = self
+            .image(layout.env_map(name)?)
+            .filter(|&i| self.faces.get(i) == Some(&6));
         Some(())
     }
 
@@ -284,11 +291,29 @@ impl Loader<'_> {
     }
 }
 
-// Reads everything a zone's layouts place. `progress` is told what is being read.
-pub fn load(game: &Path, layouts: &[u32], progress: &dyn Fn(String)) -> Result<Zone, String> {
+pub const STOPPED: &str = "Stopped";
+
+// Reads everything a zone's layouts place, telling `job` how far it has got. Stops with
+// `STOPPED` once the job is cancelled.
+pub fn load<T>(
+    game: &Path,
+    layouts: &[u32],
+    job: &Job,
+    upload: &mut dyn FnMut(Image) -> T,
+) -> Result<Zone<T>, String> {
     let mut loader = Loader {
         game,
-        zone: Zone::default(),
+        zone: Zone {
+            parts: Vec::new(),
+            shaders: Vec::new(),
+            images: Vec::new(),
+            placements: Vec::new(),
+            light: Light::default(),
+            env: None,
+            stats: Stats::default(),
+        },
+        upload,
+        faces: Vec::new(),
         shaders: HashMap::new(),
         images: HashMap::new(),
         image_bytes: 0,
@@ -296,8 +321,11 @@ pub fn load(game: &Path, layouts: &[u32], progress: &dyn Fn(String)) -> Result<Z
     let mut models: Vec<(u32, Vec<Mat4>, usize)> = Vec::new();
     let mut index: HashMap<u32, usize> = HashMap::new();
     let mut texture_maps = Vec::new();
+    job.step(Step::Layout);
     for &id in layouts {
-        progress("Reading the zone's layout".to_owned());
+        if job.cancelled() {
+            return Err(STOPPED.to_owned());
+        }
         let bytes = read(&resource_path(game, id))?;
         let layout = Layout::parse(&bytes)?;
         texture_maps.push(layout.textures());
@@ -311,13 +339,16 @@ pub fn load(game: &Path, layouts: &[u32], progress: &dyn Fn(String)) -> Result<Z
         }
     }
     if let Some(&first) = layouts.first() {
-        progress("Reading the sky".to_owned());
+        job.step(Step::Sky);
         loader.weather(first);
     }
     let total = models.len();
     for (n, (id, placed, map)) in models.into_iter().enumerate() {
+        if job.cancelled() {
+            return Err(STOPPED.to_owned());
+        }
         if n % 16 == 0 {
-            progress(format!("Reading map parts: {n} of {total}"));
+            job.count(Step::Parts, n, total);
         }
         loader.model(id, &placed, &texture_maps[map]);
     }
@@ -334,6 +365,14 @@ mod tests {
     use super::*;
     use eframe::egui_wgpu::wgpu::naga;
 
+    #[test]
+    fn a_cancelled_load_stops_before_reading() {
+        let job = Job::new(|_| {});
+        job.cancel();
+        let got = load(Path::new("/no/such/game"), &[1], &job, &mut |_| ());
+        assert_eq!(got.err().as_deref(), Some(STOPPED));
+    }
+
     // Checks every program of a real zone. Runs only where a game folder is set, for example:
     //   SPAWNER_GAME_DIR=... SPAWNER_TEST_LAYOUT=0x29d90003 cargo test real_zone -- --nocapture
     #[test]
@@ -349,7 +388,11 @@ mod tests {
             return;
         };
         let id = u32::from_str_radix(layout.trim_start_matches("0x"), 16).unwrap();
-        let zone = load(Path::new(&game), &[id], &|_| {}).unwrap();
+        let mut image_bytes = 0;
+        let zone = load(Path::new(&game), &[id], &Job::new(|_| {}), &mut |image| {
+            image_bytes += image.data.len();
+        })
+        .unwrap();
         println!(
             "{:?}: {} parts, {} shaders, {} images",
             zone.stats,
@@ -369,7 +412,6 @@ mod tests {
             .iter()
             .map(|p| p.vertices.len() + p.indices.len() * 2)
             .sum();
-        let image_bytes: usize = zone.images.iter().map(|i| i.data.len()).sum();
         println!(
             "meshes {} MB, images {} MB",
             mesh_bytes >> 20,

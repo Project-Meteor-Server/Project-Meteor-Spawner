@@ -4,6 +4,7 @@
 // engine's textures. Group 1 is one part's material: its constants and its textures.
 
 use crate::camera::Camera;
+use crate::job::{Job, Step};
 use crate::xiv::dxt;
 use crate::xiv::model::{Packing, Surface};
 use crate::xiv::shader::{frame_len, frame_slot};
@@ -460,7 +461,8 @@ impl Kit {
         queue.write_buffer(&self.sky_buffer, 0, bytemuck::bytes_of(&sky));
     }
 
-    fn image(
+    // Safe to call off the main thread.
+    pub fn image(
         &self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
@@ -638,14 +640,9 @@ impl Kit {
     fn env_groups(
         &self,
         device: &wgpu::Device,
-        zone: &Zone,
-        images: &[wgpu::TextureView],
+        zone: &Zone<wgpu::TextureView>,
     ) -> Option<(wgpu::BindGroup, wgpu::BindGroup)> {
-        let i = zone.env?;
-        if zone.images.get(i)?.faces != 6 {
-            return None;
-        }
-        let env = images.get(i)?;
+        let env = zone.images.get(zone.env?)?;
         let frame = frame_group(
             device,
             &self.layout,
@@ -656,8 +653,14 @@ impl Kit {
         Some((frame, self.sky_group(device, env)))
     }
 
-    // Uploads a zone. Safe to call off the main thread.
-    pub fn build(&self, device: &wgpu::Device, queue: &wgpu::Queue, zone: &Zone) -> Scene {
+    // Uploads a zone whose images are already on the GPU, freeing each mesh once it is sent.
+    // Safe to call off the main thread.
+    pub fn build(
+        &self,
+        device: &wgpu::Device,
+        mut zone: Zone<wgpu::TextureView>,
+        job: &Job,
+    ) -> Scene {
         let mut layouts: HashMap<usize, wgpu::BindGroupLayout> = HashMap::new();
         for shader in &zone.shaders {
             layouts.entry(shader.textures).or_insert_with(|| {
@@ -671,11 +674,6 @@ impl Kit {
         }
         let mut pipelines = Vec::new();
         let mut built: HashMap<(usize, Surface), usize> = HashMap::new();
-        let images: Vec<_> = zone
-            .images
-            .iter()
-            .map(|image| self.image(device, queue, image))
-            .collect();
         let placements = zone
             .placements
             .iter()
@@ -689,8 +687,12 @@ impl Kit {
             })
             .collect();
         let mut skipped = 0;
-        let mut parts = Vec::with_capacity(zone.parts.len());
-        for part in &zone.parts {
+        let total = zone.parts.len();
+        let mut parts = Vec::with_capacity(total);
+        for (n, part) in std::mem::take(&mut zone.parts).into_iter().enumerate() {
+            if n % 32 == 0 {
+                job.count(Step::Programs, n, total);
+            }
             let shader = &zone.shaders[part.shader];
             let pipeline = *built.entry((part.shader, part.surface)).or_insert_with(|| {
                 pipelines.push(self.pipeline(
@@ -715,7 +717,9 @@ impl Kit {
                 resource: constants.as_entire_binding(),
             }];
             for (k, image) in part.textures.iter().enumerate() {
-                let view = image.map_or(&self.blank, |i| &images[i]);
+                let view = image
+                    .and_then(|i| zone.images.get(i))
+                    .unwrap_or(&self.blank);
                 entries.push(wgpu::BindGroupEntry {
                     binding: k as u32 + 1,
                     resource: wgpu::BindingResource::TextureView(view),
@@ -742,7 +746,7 @@ impl Kit {
                 placements: part.placements,
             });
         }
-        let (frame, sky) = self.env_groups(device, zone, &images).unzip();
+        let (frame, sky) = self.env_groups(device, &zone).unzip();
         Scene {
             pipelines,
             placements,

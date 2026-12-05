@@ -6,6 +6,7 @@ mod data;
 mod drape;
 mod gfx;
 mod ground;
+mod job;
 mod regions;
 mod settings;
 mod theme;

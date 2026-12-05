@@ -95,8 +95,7 @@ impl App {
             motion::STATE,
         );
         if loading > 0.0 {
-            let title = self.loading.as_ref().map(|(_, title)| title.as_str());
-            loading_card(ui, rect, title, loading);
+            loading_card(ui, rect, &self.card, loading);
         }
     }
 
