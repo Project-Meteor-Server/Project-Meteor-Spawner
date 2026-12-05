@@ -1,5 +1,7 @@
 // Draws the zone into the egui render pass: collision mesh, region fill, lines and handles.
 
+use crate::camera::{Camera, Frustum};
+use crate::zonegfx::{Kit, Scene};
 use bytemuck::{Pod, Zeroable};
 use eframe::egui_wgpu::{self, wgpu};
 use wgpu::util::DeviceExt;
@@ -62,6 +64,14 @@ pub struct PointInstance {
     pub color: [f32; 4],
 }
 
+// One corner of the navmesh, in the colour of its area.
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+pub struct NavVertex {
+    pub pos: [f32; 3],
+    pub color: [u8; 4],
+}
+
 struct Mesh {
     vertices: wgpu::Buffer,
     indices: wgpu::Buffer,
@@ -109,9 +119,17 @@ pub struct Gfx {
     globals_group: wgpu::BindGroup,
     terrain_pipeline: wgpu::RenderPipeline,
     fill_pipeline: wgpu::RenderPipeline,
+    navmesh_pipeline: wgpu::RenderPipeline,
     segment_pipeline: wgpu::RenderPipeline,
     point_pipeline: wgpu::RenderPipeline,
     terrain: Option<Mesh>,
+    navmesh: Option<Mesh>,
+    // How much the navmesh shows, 0 to 1, and the same in the first of four floats for the GPU.
+    navmesh_alpha: f32,
+    navmesh_shown: Dynamic,
+    kit: Kit,
+    // The zone as the game draws it. While there is none, the collision mesh stands in.
+    zone: Option<Scene>,
     fills: Vec<Fill>,
     fill_colors: Dynamic,
     segments: Dynamic,
@@ -242,7 +260,7 @@ fn globals_binding(
 }
 
 impl Gfx {
-    pub fn new(device: &wgpu::Device, target: wgpu::TextureFormat) -> Gfx {
+    pub fn new(device: &wgpu::Device, target: wgpu::TextureFormat, kit: Kit) -> Gfx {
         use wgpu::PrimitiveTopology::{TriangleList, TriangleStrip};
 
         let (globals, globals_layout, globals_group) = globals_binding(device);
@@ -284,6 +302,18 @@ impl Gfx {
                 solid: false,
                 through_ground: false,
             }),
+            navmesh_pipeline: make.pipeline(&Recipe {
+                label: "navmesh",
+                vertex: "navmesh_vs",
+                fragment: "fill_fs",
+                attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Unorm8x4],
+                stride: std::mem::size_of::<NavVertex>(),
+                per_instance: false,
+                per_draw: &wgpu::vertex_attr_array![2 => Float32x4],
+                topology: TriangleList,
+                solid: false,
+                through_ground: false,
+            }),
             segment_pipeline: make.pipeline(&Recipe {
                 label: "lines",
                 vertex: "segment_vs",
@@ -314,6 +344,11 @@ impl Gfx {
             globals,
             globals_group,
             terrain: None,
+            navmesh: None,
+            navmesh_alpha: 0.0,
+            navmesh_shown: Dynamic::new(device),
+            kit,
+            zone: None,
             fills: Vec::new(),
             fill_colors: Dynamic::new(device),
             segments: Dynamic::new(device),
@@ -335,6 +370,45 @@ impl Gfx {
             }),
             count: indices.len() as u32,
         });
+    }
+
+    pub fn set_navmesh(&mut self, device: &wgpu::Device, mesh: Option<(&[NavVertex], &[u32])>) {
+        self.navmesh = mesh
+            .filter(|(_, i)| !i.is_empty())
+            .map(|(vertices, indices)| Mesh {
+                vertices: device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some("navmesh vertices"),
+                    contents: bytemuck::cast_slice(vertices),
+                    usage: wgpu::BufferUsages::VERTEX,
+                }),
+                indices: device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some("navmesh indices"),
+                    contents: bytemuck::cast_slice(indices),
+                    usage: wgpu::BufferUsages::INDEX,
+                }),
+                count: indices.len() as u32,
+            });
+    }
+
+    pub fn set_navmesh_shown(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, shown: f32) {
+        if shown.to_bits() != self.navmesh_alpha.to_bits() {
+            self.navmesh_alpha = shown;
+            self.navmesh_shown
+                .set(device, queue, &[[shown, 0.0, 0.0, 0.0]]);
+        }
+    }
+
+    pub fn set_zone(&mut self, zone: Option<Scene>) {
+        self.zone = zone;
+    }
+
+    // The zone's light, or a plain one when only the collision mesh is shown.
+    pub fn set_frame(&mut self, queue: &wgpu::Queue, camera: &Camera, aspect: f32, height: f32) {
+        let light = self.zone.as_ref().map(|z| z.light).unwrap_or_default();
+        self.kit.set_frame(queue, camera, aspect, &light);
+        if let Some(zone) = &mut self.zone {
+            zone.cull(queue, &Frustum::new(camera, aspect, height));
+        }
     }
 
     pub fn set_globals(&self, queue: &wgpu::Queue, globals: &Globals) {
@@ -371,10 +445,20 @@ impl Gfx {
     }
 
     fn paint(&self, pass: &mut wgpu::RenderPass<'static>) {
+        if let Some(zone) = &self.zone {
+            self.kit.paint(pass, zone);
+        }
         pass.set_bind_group(0, &self.globals_group, &[]);
-        if let Some(mesh) = &self.terrain {
+        if let Some(mesh) = self.terrain.as_ref().filter(|_| self.zone.is_none()) {
             pass.set_pipeline(&self.terrain_pipeline);
             pass.set_vertex_buffer(0, mesh.vertices.slice(..));
+            pass.set_index_buffer(mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
+            pass.draw_indexed(0..mesh.count, 0, 0..1);
+        }
+        if let Some(mesh) = self.navmesh.as_ref().filter(|_| self.navmesh_alpha > 0.0) {
+            pass.set_pipeline(&self.navmesh_pipeline);
+            pass.set_vertex_buffer(0, mesh.vertices.slice(..));
+            pass.set_vertex_buffer(1, self.navmesh_shown.buffer.slice(..));
             pass.set_index_buffer(mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
             pass.draw_indexed(0..mesh.count, 0, 0..1);
         }

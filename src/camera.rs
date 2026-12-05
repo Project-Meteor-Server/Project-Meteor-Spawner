@@ -1,7 +1,10 @@
-use glam::{Mat4, Vec3};
+use glam::{Mat4, Vec3, Vec4};
 
 pub const SPEED_MIN: f32 = 1.0;
 pub const SPEED_MAX: f32 = 300.0;
+const FOV_Y: f32 = std::f32::consts::FRAC_PI_4;
+// Things smaller on screen than this many pixels across are left out.
+const MIN_PIXELS: f32 = 2.0;
 
 // A free fly camera. +Y is up; yaw 0 looks along +Z.
 pub struct Camera {
@@ -70,7 +73,7 @@ impl Camera {
 
     pub fn view_proj(&self, aspect: f32) -> Mat4 {
         let proj = glam::camera::rh::proj::directx::perspective(
-            45f32.to_radians(),
+            FOV_Y,
             aspect.max(0.01),
             (self.speed * 0.01).min(0.5),
             6000.0,
@@ -134,6 +137,37 @@ impl Camera {
     }
 }
 
+// What the camera sees: the six sides of its view, and how tall a thing looks on screen.
+pub struct Frustum {
+    planes: [Vec4; 6],
+    eye: Vec3,
+    // How many pixels tall something a metre tall looks a metre away.
+    pixels: f32,
+}
+
+impl Frustum {
+    pub fn new(camera: &Camera, aspect: f32, height: f32) -> Frustum {
+        let m = camera.view_proj(aspect);
+        let [x, y, z, w] = [0, 1, 2, 3].map(|i| m.row(i));
+        // Depth runs 0 to 1, so the near side is z alone.
+        let planes = [w + x, w - x, w + y, w - y, z, w - z].map(|p| p / p.truncate().length());
+        Frustum {
+            planes,
+            eye: camera.pos,
+            pixels: height / 2.0 / (FOV_Y / 2.0).tan(),
+        }
+    }
+
+    pub fn sees(&self, centre: Vec3, radius: f32) -> bool {
+        let inside = self
+            .planes
+            .iter()
+            .all(|p| p.truncate().dot(centre) + p.w >= -radius);
+        let distance = centre.distance(self.eye);
+        inside && (distance <= radius || 2.0 * radius / distance * self.pixels >= MIN_PIXELS)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -171,5 +205,32 @@ mod tests {
         let [cx, cy] = cam.project(Vec3::new(100.0, 10.0, -40.0), 1.6).unwrap();
         assert!((cx - 0.5).abs() < 1e-4 && (cy - 0.5).abs() < 1e-4);
         assert!(cam.project(cam.pos - cam.look_dir() * 5.0, 1.6).is_none());
+    }
+
+    #[test]
+    fn the_frustum_sees_what_is_ahead_and_big_enough() {
+        let camera = Camera {
+            pos: Vec3::ZERO,
+            yaw: 0.0,
+            pitch: 0.0,
+            speed: 25.0,
+        };
+        let f = Frustum::new(&camera, 1.0, 1000.0);
+        assert!(f.sees(Vec3::new(0.0, 0.0, 50.0), 1.0));
+        assert!(!f.sees(Vec3::new(0.0, 0.0, -50.0), 1.0), "behind");
+        assert!(!f.sees(Vec3::new(200.0, 0.0, 50.0), 1.0), "off to the side");
+        assert!(
+            f.sees(Vec3::new(200.0, 0.0, 50.0), 200.0),
+            "reaches into view"
+        );
+        assert!(
+            !f.sees(Vec3::new(0.0, 0.0, 7000.0), 10.0),
+            "past the far plane"
+        );
+        assert!(
+            !f.sees(Vec3::new(0.0, 0.0, 3000.0), 0.5),
+            "too small to see"
+        );
+        assert!(f.sees(Vec3::ZERO, 0.5), "around the eye");
     }
 }

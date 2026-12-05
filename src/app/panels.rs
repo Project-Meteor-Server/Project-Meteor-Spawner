@@ -11,6 +11,17 @@ use std::path::Path;
 impl App {
     pub(super) fn header(&mut self, ui: &mut Ui) {
         let ctx = ui.ctx().clone();
+        // The header stands in for the title bar: a double-click on its empty space zooms the
+        // window. Widgets added after this take their own clicks first.
+        let bar = ui.interact(
+            ui.max_rect(),
+            ui.make_persistent_id("title bar"),
+            Sense::click(),
+        );
+        if bar.double_clicked() {
+            let maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
+            ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized));
+        }
         ui.horizontal_centered(|ui| {
             ui.spacing_mut().item_spacing.x = 12.0;
             // Room for the window buttons, which sit on top of the header on macOS.

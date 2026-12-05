@@ -51,6 +51,17 @@ fn terrain_fs(in: TerrainOut) -> @location(0) vec4<f32> {
   return vec4<f32>(fogged(col, in.world, 2500.0, CLEAR, 1.0), 1.0);
 }
 
+// Regions are laid on the collision mesh, which the drawn ground follows only roughly. Moving a
+// point straight towards the eye keeps it where it is on screen and lets it win against ground
+// that pokes a little above it.
+const PULL = 1.5;
+
+fn nearer(pos: vec3<f32>) -> vec4<f32> {
+  let to_eye = g.eye.xyz - pos;
+  let far = length(to_eye);
+  return vec4<f32>(pos + to_eye / max(far, 1e-4) * min(PULL, far * 0.5), 1.0);
+}
+
 // ---- Region fill: ground triangles cut to the region ----
 
 struct FillOut {
@@ -61,12 +72,23 @@ struct FillOut {
 
 @vertex
 fn fill_vs(@location(0) pos: vec3<f32>, @location(1) color: vec4<f32>) -> FillOut {
-  return FillOut(g.view_proj * vec4<f32>(pos, 1.0), color, pos.y);
+  return FillOut(g.view_proj * nearer(pos), color, pos.y);
 }
 
 @fragment
 fn fill_fs(in: FillOut) -> @location(0) vec4<f32> {
   return in.color;
+}
+
+// ---- Navmesh: where monsters can walk, coloured by area ----
+
+@vertex
+fn navmesh_vs(
+  @location(0) pos: vec3<f32>,
+  @location(1) color: vec4<f32>,
+  @location(2) shown: vec4<f32>,
+) -> FillOut {
+  return FillOut(g.view_proj * nearer(pos), vec4<f32>(color.rgb, color.a * shown.x), pos.y);
 }
 
 // ---- Lines of a fixed width on screen, one quad per segment ----
@@ -89,8 +111,8 @@ fn segment_vs(
 ) -> SegmentOut {
   let end = f32(vi & 1u);
   let side = f32((vi >> 1u) & 1u) * 2.0 - 1.0;
-  var ca = g.view_proj * vec4<f32>(a_width.xyz, 1.0);
-  var cb = g.view_proj * vec4<f32>(b_along.xyz, 1.0);
+  var ca = g.view_proj * nearer(a_width.xyz);
+  var cb = g.view_proj * nearer(b_along.xyz);
   let near = 0.05;
   var out: SegmentOut;
   out.color = color;
@@ -136,7 +158,7 @@ struct PointOut {
 @vertex
 fn point_vs(@builtin(vertex_index) vi: u32, @location(0) pos_size: vec4<f32>, @location(1) color: vec4<f32>) -> PointOut {
   let corner = vec2<f32>(f32(vi & 1u), f32((vi >> 1u) & 1u)) * 2.0 - 1.0;
-  var clip = g.view_proj * vec4<f32>(pos_size.xyz, 1.0);
+  var clip = g.view_proj * nearer(pos_size.xyz);
   clip = vec4<f32>(clip.xy + corner * pos_size.w / g.viewport.xy * clip.w, clip.zw);
   return PointOut(clip, color, corner);
 }

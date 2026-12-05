@@ -17,8 +17,8 @@ Open a zone, fly around it, outline spawn regions on the ground and save. The ap
 what the server spawns.
 
 - **Native.** One Rust program built on `egui` and `wgpu`. No browser engine, no runtime to install.
-- **Small.** The release binary is under 6 MB. With a large zone open it uses about 145 MB of memory, and an
-  idle window uses no CPU.
+- **Small.** The release binary is under 6 MB. With a large zone open and drawn it uses about 230 MB of memory,
+  and under 400 MB while it loads. An idle window uses no CPU.
 - **Offline.** It makes no network requests.
 - **Careful with your files.** It reads only the folders you give it and writes only region files. It never
   writes to the game folder.
@@ -40,8 +40,7 @@ what the server spawns.
 
 - **Rust 1.95 or newer.**
 - **Your own copy of FINAL FANTASY XIV 1.23b.** The app ships no game data.
-- **Collision meshes:** one `<zone>.obj` file per zone.
-- **A Project Meteor checkout,** for its `Data/spawn_regions` folder.
+- **A Project Meteor checkout,** for its `Data/sql` and `Data/spawn_regions` folders.
 - **On Linux:** `libxkbcommon-dev`, `libwayland-dev` and `pkg-config`.
 
 ## Build and run
@@ -60,10 +59,9 @@ The app opens Settings and asks where things are:
 
 | Folder    | Needed | What it is                                                             |
 | --------- | ------ | ---------------------------------------------------------------------- |
-| Game      | yes    | The FINAL FANTASY XIV 1.x install, the folder with `client/` and `data/`. |
-| Collision | yes    | One `<zone>.obj` collision mesh per zone. Ground clicks land on it.     |
+| Game      | yes    | The FINAL FANTASY XIV 1.x install, the folder with `client/` and `data/`. The zones and their collision are read from it. |
+| Server data | yes  | Meteor's `Data/sql`. The zone list, monsters and old spawn points are read from its SQL files and seeds. |
 | Regions   | yes    | Where region files are read and saved: Meteor's `Data/spawn_regions`.  |
-| Navmesh   | no     | Draw files from `navgen export-draw`. Not used yet.                    |
 | Maps      | no     | Zone map images. Not used yet.                                         |
 
 You can also set a folder with an environment variable. A folder saved in Settings wins over the variable.
@@ -71,12 +69,17 @@ You can also set a folder with an environment variable. A folder saved in Settin
 | Folder    | Variable                |
 | --------- | ----------------------- |
 | Game      | `SPAWNER_GAME_DIR`      |
-| Collision | `SPAWNER_COLLISION_DIR` |
+| Server data | `SPAWNER_SQL_DIR`     |
 | Regions   | `SPAWNER_REGIONS_DIR`   |
-| Navmesh   | `SPAWNER_NAVDRAW_DIR`   |
 | Maps      | `SPAWNER_MAPS_DIR`      |
 
 To try the app without touching your server's files, point Regions at a copy of `Data/spawn_regions`.
+
+The app replays the SQL files in memory, the way a fresh import would: the dumps in name order, then the seeds
+in `seed/`, leaving out rollbacks. It needs no database server. What it reads is kept in the system cache
+folder (`meteor-spawner/catalog.json`) and read again only when an SQL file changes. Each zone's navmesh is
+kept there too (`meteor-spawner/navmesh/`, held under 512 MB) and built again only when the zone's collision or
+spawn points change.
 
 ## Using it
 
@@ -129,6 +132,13 @@ The app asks before it throws away changes you have not saved.
 ### Other things
 
 - **Legacy spawn points:** the toolbar can show the spawn points from Meteor's database, to draw regions around.
+- **Navmesh:** the toolbar can show where monsters can reach. The app builds it from the zone's collision the
+  way the server's navmesh tools (navgen) do, as the last step of loading a zone: doors stand open, tiles
+  join, drops off ledges lead one way, and ground no spawn point, npc or zone crossing reaches is left out.
+  Walkable water shows in blue, and ground the game would draw a monster off (a cave roof, deep water) in
+  red, since monsters keep off it. The status bar says how many of those points are off the mesh. Lifts and
+  swinging gates count as standing still, the ground borrowed from the zone next door at a seamless border
+  isn't built, and navgen's own per-zone fixes aren't read.
 - **Reduce motion:** a switch in Settings turns off fades, slides and camera flights.
 
 ## Region files
@@ -141,11 +151,13 @@ agreeing it in an issue first.
 
 ## What is not done yet
 
-The collision mesh stands in for the zone for now. Still to come:
+The zone is drawn from your game files with its own textures and the game's own shader programs, lit by its
+region's clear weather at 10:00: the sun, fog and environment map come from the game's weather files. The sky
+behind the zone is that environment map, not the game's sky dome, and there are no clouds, sun disc, glare or
+sun shadows yet. Still to come:
 
-- The zone's real geometry, drawn from the game files
 - Monster models
-- Fitting regions to walkable ground with the navmesh
+- Fitting regions to walkable ground with the navmesh, and the navmesh's moving gates and seams
 - The zone map
 
 The app is built and tested on macOS. Windows and Linux share the code but have had less testing.
@@ -182,12 +194,18 @@ src/
   app/          The 3D view, the panels and the dialogs
   regions.rs    Region files: read, edit, write
   ground.rs     Collision triangles: ray picks and ground height
+  navmesh.rs    The navmesh, built as the server's navgen builds it, and its cache (navmesh/)
+  job.rs        A load's steps and progress
+  data.rs       Zones, monsters and old spawn points from Meteor's SQL files, and their cache
+  sql.rs        Replays SQL files into tables in memory
   drape.rs      Lays a region onto the ground
   camera.rs     Fly camera
   theme.rs      Colors, fonts, icons, motion and shared widgets
   gfx.rs        Drawing with wgpu
+  zone.rs       Reads the zone's collision, models, materials and textures from the game folder
+  zonegfx.rs    Draws the zone with the game's materials, and the sky behind it
+  xiv/          Game file readers and the shader translator
 assets/         Fonts and icons, built into the app
-data/           Zone and class names and legacy spawn points, built into the app
 ```
 
 ## Credits

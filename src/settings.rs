@@ -9,9 +9,8 @@ use std::path::{Path, PathBuf};
 )]
 pub struct Settings {
     pub game_dir: String,
-    pub collision_dir: String,
+    pub sql_dir: String,
     pub regions_dir: String,
-    pub navdraw_dir: String,
     pub maps_dir: String,
 }
 
@@ -23,21 +22,22 @@ pub struct Folder {
     pub get: fn(&mut Settings) -> &mut String,
 }
 
-pub const FOLDERS: [Folder; 5] = [
+pub const FOLDERS: [Folder; 4] = [
     Folder {
         name: "Game",
-        hint: "The FINAL FANTASY XIV 1.x folder that holds client/ and data/. Zones and monsters \
-               are drawn from it.",
+        hint: "The FINAL FANTASY XIV 1.x folder that holds client/ and data/. Zones and \
+               their collision are read from it.",
         required: true,
         env: "SPAWNER_GAME_DIR",
         get: |s| &mut s.game_dir,
     },
     Folder {
-        name: "Collision",
-        hint: "One <zone>.obj per zone. Ground clicks land on it.",
+        name: "Server data",
+        hint: "Meteor's Data/sql folder. Zones, monsters and their old spawn points are read \
+               from its SQL files and seeds.",
         required: true,
-        env: "SPAWNER_COLLISION_DIR",
-        get: |s| &mut s.collision_dir,
+        env: "SPAWNER_SQL_DIR",
+        get: |s| &mut s.sql_dir,
     },
     Folder {
         name: "Regions",
@@ -45,13 +45,6 @@ pub const FOLDERS: [Folder; 5] = [
         required: true,
         env: "SPAWNER_REGIONS_DIR",
         get: |s| &mut s.regions_dir,
-    },
-    Folder {
-        name: "Navmesh",
-        hint: "Draw files from navgen export-draw. Needed to fit regions to walkable ground.",
-        required: false,
-        env: "SPAWNER_NAVDRAW_DIR",
-        get: |s| &mut s.navdraw_dir,
     },
     Folder {
         name: "Maps",
@@ -115,9 +108,8 @@ pub fn workspace_defaults() -> Settings {
     };
     Settings {
         game_dir: dir("retail/FINAL FANTASY XIV"),
-        collision_dir: dir("collision"),
+        sql_dir: dir("meteor-develop/Data/sql"),
         regions_dir: dir("meteor-develop/Data/spawn_regions"),
-        navdraw_dir: dir("navmeshes/draw"),
         maps_dir: dir("sqwt-web/out/map"),
     }
 }
@@ -155,29 +147,29 @@ mod tests {
     #[test]
     fn saved_folder_beats_environment_beats_default() {
         std::env::set_var("SPAWNER_MAPS_DIR", "/from/env");
-        std::env::set_var("SPAWNER_NAVDRAW_DIR", "   ");
+        std::env::set_var("SPAWNER_SQL_DIR", "   ");
         let saved = Settings {
             game_dir: " /saved/game ".into(),
             ..Default::default()
         };
         let defaults = Settings {
             game_dir: "/default/game".into(),
+            sql_dir: "/default/sql".into(),
             maps_dir: "/default/maps".into(),
-            navdraw_dir: "/default/nav".into(),
             ..Default::default()
         };
         let got = saved.resolved(defaults);
         std::env::remove_var("SPAWNER_MAPS_DIR");
-        std::env::remove_var("SPAWNER_NAVDRAW_DIR");
+        std::env::remove_var("SPAWNER_SQL_DIR");
 
         assert_eq!(got.game_dir, "/saved/game");
         assert_eq!(got.maps_dir, "/from/env");
         assert_eq!(
-            got.navdraw_dir, "/default/nav",
+            got.sql_dir, "/default/sql",
             "a blank variable counts as unset"
         );
-        assert_eq!(got.collision_dir, "");
-        assert_eq!(got.missing(), vec!["Collision", "Regions"]);
+        assert_eq!(got.regions_dir, "");
+        assert_eq!(got.missing(), vec!["Regions"]);
     }
 
     #[test]

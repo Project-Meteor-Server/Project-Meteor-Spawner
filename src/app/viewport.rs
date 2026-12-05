@@ -95,8 +95,7 @@ impl App {
             motion::STATE,
         );
         if loading > 0.0 {
-            let title = self.loading.as_ref().map(|(_, title)| title.as_str());
-            loading_card(ui, rect, title, loading);
+            loading_card(ui, rect, &self.card, loading);
         }
     }
 
@@ -173,7 +172,17 @@ impl App {
             height: [ground.min[1], ground.max[1], 0.0, 0.0],
             viewport: [pixels.x, pixels.y, 0.0, 0.0],
         };
-        self.with_gfx(|g| g.set_globals(&self.rs.queue, &globals));
+        let shown = motion::toggle(
+            ui.ctx(),
+            ui.scope_id().with("navmesh-shown"),
+            self.prefs.navmesh && self.navmesh > 0,
+            motion::STATE,
+        );
+        self.with_gfx(|g| {
+            g.set_navmesh_shown(&self.rs.device, &self.rs.queue, shown);
+            g.set_globals(&self.rs.queue, &globals);
+            g.set_frame(&self.rs.queue, &self.camera, view.aspect, pixels.y);
+        });
         ui.painter()
             .add(egui_wgpu::Callback::new_paint_callback(view.rect, Draw));
     }
@@ -458,6 +467,18 @@ impl App {
         {
             self.prefs.legacy = !self.prefs.legacy;
             self.scene_stale = true;
+        }
+        let tip = format!(
+            "Where monsters can reach ({} triangles). Water is blue; red is ground the game \
+             would draw a monster off, so monsters keep off it",
+            self.navmesh
+        );
+        if theme::icon_button(ui, icon::NAVMESH, self.prefs.navmesh, self.navmesh > 0)
+            .on_hover_text(tip)
+            .on_disabled_hover_text("No navmesh for this zone yet")
+            .clicked()
+        {
+            self.prefs.navmesh = !self.prefs.navmesh;
         }
         divider(ui);
         ui.label(

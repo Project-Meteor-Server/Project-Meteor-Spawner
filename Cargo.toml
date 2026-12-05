@@ -16,6 +16,11 @@ serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order", "arbitrary_precision"] }
 rfd = "0.18"
 dirs = "6"
+rerecast = { version = "1", default-features = false, features = ["std"] }
+
+# Building a navmesh in a debug build would take minutes without this.
+[profile.dev.package.rerecast]
+opt-level = 3
 
 [profile.release]
 opt-level = "s"
