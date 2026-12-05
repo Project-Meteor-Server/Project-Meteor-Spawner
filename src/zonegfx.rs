@@ -3,7 +3,7 @@
 // Group 0 holds what is the same for every part: the frame's constants, two samplers and the
 // engine's textures. Group 1 is one part's material: its constants and its textures.
 
-use crate::camera::Camera;
+use crate::camera::{Camera, Frustum};
 use crate::job::{Job, Step};
 use crate::xiv::dxt;
 use crate::xiv::model::{Packing, Surface};
@@ -19,6 +19,7 @@ use wgpu::util::DeviceExt;
 
 const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 const ENV_SIDE: u32 = 16;
+const ROW_BYTES: u64 = std::mem::size_of::<[[f32; 4]; 3]>() as u64;
 
 struct Part {
     pipeline: usize,
@@ -32,7 +33,13 @@ struct Part {
 // A zone ready to draw.
 pub struct Scene {
     pipelines: Vec<Option<wgpu::RenderPipeline>>,
-    placements: Vec<(wgpu::Buffer, u32)>,
+    // Per model, the matrix rows of every place it stands and the sphere around each.
+    placements: Vec<Vec<[[f32; 4]; 3]>>,
+    spheres: Vec<Vec<[f32; 4]>>,
+    // The rows of the places the camera sees, each model's run where `shown` says.
+    rows: wgpu::Buffer,
+    shown: Vec<(u32, u32)>,
+    scratch: Vec<[[f32; 4]; 3]>,
     parts: Vec<Part>,
     // The frame group and sky with the zone's own environment map, when it has one.
     frame: Option<wgpu::BindGroup>,
@@ -257,6 +264,33 @@ fn frame_group(
             },
         ],
     })
+}
+
+// All the placements' rows in one buffer, and where each model's run starts and how long it is.
+fn upload_rows(
+    device: &wgpu::Device,
+    placements: &[Vec<[[f32; 4]; 3]>],
+) -> (wgpu::Buffer, Vec<(u32, u32)>) {
+    let mut start = 0;
+    let shown = placements
+        .iter()
+        .map(|rows| {
+            let run = (start, rows.len() as u32);
+            start += run.1;
+            run
+        })
+        .collect();
+    let all = placements.concat();
+    let rows = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        label: Some("zone placements"),
+        contents: bytemuck::cast_slice(if all.is_empty() {
+            &[[[0.0; 4]; 3]]
+        } else {
+            &all[..]
+        }),
+        usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+    });
+    (rows, shown)
 }
 
 fn sky_pipeline(
@@ -674,18 +708,9 @@ impl Kit {
         }
         let mut pipelines = Vec::new();
         let mut built: HashMap<(usize, Surface), usize> = HashMap::new();
-        let placements = zone
-            .placements
-            .iter()
-            .map(|rows| {
-                let buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                    label: Some("zone placements"),
-                    contents: bytemuck::cast_slice(rows),
-                    usage: wgpu::BufferUsages::VERTEX,
-                });
-                (buffer, rows.len() as u32)
-            })
-            .collect();
+        let placements = std::mem::take(&mut zone.placements);
+        let spheres = std::mem::take(&mut zone.spheres);
+        let (rows, shown) = upload_rows(device, &placements);
         let mut skipped = 0;
         let total = zone.parts.len();
         let mut parts = Vec::with_capacity(total);
@@ -750,6 +775,10 @@ impl Kit {
         Scene {
             pipelines,
             placements,
+            spheres,
+            rows,
+            shown,
+            scratch: Vec::new(),
             parts,
             frame,
             sky,
@@ -767,21 +796,45 @@ impl Kit {
         pass.set_bind_group(0, scene.frame.as_ref().unwrap_or(&self.group), &[]);
         let mut current = usize::MAX;
         for part in &scene.parts {
-            let (Some(pipeline), Some((rows, count))) = (
+            let (Some(pipeline), Some(&(start, count))) = (
                 scene.pipelines[part.pipeline].as_ref(),
-                scene.placements.get(part.placements),
+                scene.shown.get(part.placements),
             ) else {
                 continue;
             };
+            if count == 0 {
+                continue;
+            }
             if current != part.pipeline {
                 pass.set_pipeline(pipeline);
                 current = part.pipeline;
             }
             pass.set_bind_group(1, &part.group, &[]);
             pass.set_vertex_buffer(0, part.vertices.slice(..));
-            pass.set_vertex_buffer(1, rows.slice(..));
+            let (from, to) = (u64::from(start), u64::from(start + count));
+            pass.set_vertex_buffer(1, scene.rows.slice(from * ROW_BYTES..to * ROW_BYTES));
             pass.set_index_buffer(part.indices.slice(..), wgpu::IndexFormat::Uint16);
-            pass.draw_indexed(0..part.index_count, 0, 0..*count);
+            pass.draw_indexed(0..part.index_count, 0, 0..count);
+        }
+    }
+}
+
+impl Scene {
+    // Keeps to the places the camera sees, so what is behind it or too small to see is not drawn.
+    pub fn cull(&mut self, queue: &wgpu::Queue, frustum: &Frustum) {
+        self.scratch.clear();
+        self.shown.clear();
+        for (rows, spheres) in self.placements.iter().zip(&self.spheres) {
+            let start = self.scratch.len() as u32;
+            for (row, s) in rows.iter().zip(spheres) {
+                if frustum.sees(Vec3::new(s[0], s[1], s[2]), s[3]) {
+                    self.scratch.push(*row);
+                }
+            }
+            self.shown.push((start, self.scratch.len() as u32 - start));
+        }
+        if !self.scratch.is_empty() {
+            queue.write_buffer(&self.rows, 0, bytemuck::cast_slice(&self.scratch));
         }
     }
 }

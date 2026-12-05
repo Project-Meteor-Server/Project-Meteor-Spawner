@@ -8,7 +8,7 @@ use crate::xiv::shader::{self, Semantic};
 use crate::xiv::texture::{self, Format};
 use crate::xiv::weather::{self, Light, Weather};
 use crate::xiv::{layout::Layout, resource_path, sedb, timeline};
-use glam::Mat4;
+use glam::{Mat4, Vec3};
 use std::collections::HashMap;
 use std::path::Path;
 
@@ -89,6 +89,8 @@ pub struct Zone<T> {
     pub images: Vec<T>,
     // One list per model: the matrix rows of every place it stands.
     pub placements: Vec<Vec<[[f32; 4]; 3]>>,
+    // A sphere around each of those places, in world space: its centre and radius.
+    pub spheres: Vec<Vec<[f32; 4]>>,
     // The weather's light at the hour shown, and its environment map (a cube) among `images`.
     pub light: Light,
     pub env: Option<usize>,
@@ -232,6 +234,13 @@ impl<T> Loader<'_, T> {
             .map(|m| [0, 1, 2].map(|row| m.row(row).to_array()))
             .collect();
         self.zone.placements.push(rows);
+        let (lo, hi) = meshes
+            .iter()
+            .fold((Vec3::INFINITY, Vec3::NEG_INFINITY), |(lo, hi), m| {
+                (lo.min(m.bounds[0].into()), hi.max(m.bounds[1].into()))
+            });
+        let spheres = placed.iter().map(|m| sphere(m, lo, hi)).collect();
+        self.zone.spheres.push(spheres);
         let placements = self.zone.placements.len() - 1;
         for mesh in meshes {
             // "toumei" (transparent) materials are invisible helpers.
@@ -292,6 +301,21 @@ impl<T> Loader<'_, T> {
             });
         }
     }
+}
+
+// The sphere around box `lo`..`hi` once placed by `m`. One that is always seen when the box
+// is empty.
+fn sphere(m: &Mat4, lo: Vec3, hi: Vec3) -> [f32; 4] {
+    if !lo.cmple(hi).all() {
+        return [0.0, 0.0, 0.0, f32::INFINITY];
+    }
+    let stretch = [m.x_axis, m.y_axis, m.z_axis]
+        .map(|a| a.truncate().length())
+        .into_iter()
+        .fold(0.0, f32::max);
+    let centre = m.transform_point3((lo + hi) / 2.0);
+    let radius = (hi - lo).length() / 2.0 * stretch;
+    [centre.x, centre.y, centre.z, radius]
 }
 
 pub const STOPPED: &str = "Stopped";
@@ -359,6 +383,7 @@ pub fn load<T>(
             shaders: Vec::new(),
             images: Vec::new(),
             placements: Vec::new(),
+            spheres: Vec::new(),
             light: Light::default(),
             env: None,
             stats: Stats::default(),
@@ -415,6 +440,20 @@ pub fn load<T>(
 mod tests {
     use super::*;
     use eframe::egui_wgpu::wgpu::naga;
+
+    #[test]
+    fn a_placed_box_has_a_sphere_that_moves_and_grows_with_it() {
+        let m = Mat4::from_scale_rotation_translation(
+            Vec3::new(1.0, 3.0, 1.0),
+            glam::Quat::from_rotation_y(1.0),
+            Vec3::new(10.0, 0.0, 0.0),
+        );
+        let [x, y, z, r] = sphere(&m, Vec3::splat(-1.0), Vec3::splat(1.0));
+        assert!((Vec3::new(x, y, z) - Vec3::new(10.0, 0.0, 0.0)).length() < 1e-5);
+        assert!((r - 3.0f32.sqrt() * 3.0).abs() < 1e-5);
+        let empty = sphere(&m, Vec3::INFINITY, Vec3::NEG_INFINITY);
+        assert!(empty[3].is_infinite());
+    }
 
     // Compares a real zone's collision with its navgen export. Runs only where both are set:
     //   SPAWNER_GAME_DIR=... SPAWNER_TEST_LAYOUT=0x29d90003 \

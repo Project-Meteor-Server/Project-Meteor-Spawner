@@ -56,6 +56,8 @@ pub struct Mesh {
     // Packed positions unpack as p * scale + offset.
     pub scale: [f32; 3],
     pub offset: [f32; 3],
+    // The box around the unpacked positions, lowest corner first.
+    pub bounds: [[f32; 3]; 2],
 }
 
 // In drawing order: solid parts, then blended ones over them, then decals.
@@ -218,6 +220,7 @@ fn mesh(b: Bytes, c: &Chunk, comp: ([f32; 3], [f32; 3])) -> Option<Mesh> {
     }
 
     let mut vertices = Vec::with_capacity(vb.elements * stride);
+    let mut bounds = [[f32::INFINITY; 3], [f32::NEG_INFINITY; 3]];
     for v in whole.chunks_exact(vb.stride) {
         for &(at, kind, components, position, packing) in &plan {
             if kind == 3 {
@@ -236,6 +239,18 @@ fn mesh(b: Bytes, c: &Chunk, comp: ([f32; 3], [f32; 3])) -> Option<Mesh> {
                     0
                 };
                 vertices.extend_from_slice(&value.to_le_bytes());
+                if position && k < 3 {
+                    let p = if kind == 2 {
+                        super::sheet::half(value)
+                    } else {
+                        f32::from(value as i16) / 32767.0
+                    } * scale[k]
+                        + offset[k];
+                    if p.is_finite() {
+                        bounds[0][k] = bounds[0][k].min(p);
+                        bounds[1][k] = bounds[1][k].max(p);
+                    }
+                }
             }
         }
     }
@@ -248,6 +263,7 @@ fn mesh(b: Bytes, c: &Chunk, comp: ([f32; 3], [f32; 3])) -> Option<Mesh> {
         attributes,
         scale,
         offset,
+        bounds,
     })
 }
 

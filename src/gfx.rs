@@ -1,6 +1,6 @@
 // Draws the zone into the egui render pass: collision mesh, region fill, lines and handles.
 
-use crate::camera::Camera;
+use crate::camera::{Camera, Frustum};
 use crate::zonegfx::{Kit, Scene};
 use bytemuck::{Pod, Zeroable};
 use eframe::egui_wgpu::{self, wgpu};
@@ -403,9 +403,12 @@ impl Gfx {
     }
 
     // The zone's light, or a plain one when only the collision mesh is shown.
-    pub fn set_frame(&self, queue: &wgpu::Queue, camera: &Camera, aspect: f32) {
+    pub fn set_frame(&mut self, queue: &wgpu::Queue, camera: &Camera, aspect: f32, height: f32) {
         let light = self.zone.as_ref().map(|z| z.light).unwrap_or_default();
         self.kit.set_frame(queue, camera, aspect, &light);
+        if let Some(zone) = &mut self.zone {
+            zone.cull(queue, &Frustum::new(camera, aspect, height));
+        }
     }
 
     pub fn set_globals(&self, queue: &wgpu::Queue, globals: &Globals) {

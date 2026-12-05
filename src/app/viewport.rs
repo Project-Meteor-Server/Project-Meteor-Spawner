@@ -181,7 +181,7 @@ impl App {
         self.with_gfx(|g| {
             g.set_navmesh_shown(&self.rs.device, &self.rs.queue, shown);
             g.set_globals(&self.rs.queue, &globals);
-            g.set_frame(&self.rs.queue, &self.camera, view.aspect);
+            g.set_frame(&self.rs.queue, &self.camera, view.aspect, pixels.y);
         });
         ui.painter()
             .add(egui_wgpu::Callback::new_paint_callback(view.rect, Draw));
