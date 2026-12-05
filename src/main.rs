@@ -19,7 +19,8 @@ fn main() -> eframe::Result {
     let viewport = egui::ViewportBuilder::default()
         .with_title("Meteor Spawner")
         .with_inner_size([1500.0, 900.0])
-        .with_min_inner_size([1040.0, 600.0])
+        .with_min_inner_size([860.0, 520.0])
+        .with_resizable(true)
         .with_fullsize_content_view(true)
         .with_titlebar_shown(false)
         .with_title_shown(false);

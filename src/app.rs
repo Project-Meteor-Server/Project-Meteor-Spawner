@@ -814,8 +814,9 @@ impl eframe::App for App {
                     self.statusbar(ui);
                 });
             egui::Panel::left("left")
-                .exact_size(272.0)
-                .resizable(false)
+                .default_size(272.0)
+                .size_range(220.0..=440.0)
+                .resizable(true)
                 .frame(bar(theme::SURFACE_1))
                 .show(ui, |ui| {
                     ui.painter().vline(
@@ -826,8 +827,9 @@ impl eframe::App for App {
                     self.left_panel(ui);
                 });
             egui::Panel::right("right")
-                .exact_size(300.0)
-                .resizable(false)
+                .default_size(300.0)
+                .size_range(240.0..=480.0)
+                .resizable(true)
                 .frame(bar(theme::SURFACE_1))
                 .show(ui, |ui| {
                     ui.painter().vline(
