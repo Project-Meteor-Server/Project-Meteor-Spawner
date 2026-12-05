@@ -5,13 +5,13 @@ mod panels;
 mod scene;
 mod viewport;
 
-use crate::camera::Camera;
+use crate::camera::{Camera, Pose};
 use crate::data::{ActorClass, Catalog, Zone};
 use crate::gfx::{Fill, Gfx};
 use crate::ground::{self, Ground};
 use crate::regions::{centroid, Doc, Region};
 use crate::settings::{self, Settings};
-use crate::theme;
+use crate::theme::{self, motion};
 use eframe::egui_wgpu::RenderState;
 use egui::{Align2, CornerRadius, Key, Margin, Rect, RichText, Stroke, Ui};
 use glam::Vec3;
@@ -39,6 +39,7 @@ struct Prefs {
     zone: u32,
     legacy: bool,
     speed: f32,
+    reduce_motion: bool,
 }
 
 impl Default for Prefs {
@@ -47,6 +48,7 @@ impl Default for Prefs {
             zone: 0,
             legacy: false,
             speed: 25.0,
+            reduce_motion: false,
         }
     }
 }
@@ -122,6 +124,14 @@ struct Draped {
     outline: Vec<[f32; 3]>,
 }
 
+// The camera on its way to a new place.
+struct Flight {
+    from: Pose,
+    to: Pose,
+    // Set on the first frame it is drawn.
+    start: Option<f64>,
+}
+
 struct Loaded {
     zone: u32,
     result: Result<(Ground, Doc), String>,
@@ -171,6 +181,7 @@ pub struct App {
     class_scope: Scope,
     status: String,
     camera: Camera,
+    flight: Option<Flight>,
     labels: Vec<Label>,
     draped: HashMap<String, Draped>,
     // Keys macOS never reported as released, because Cmd was down when they went up.
@@ -195,6 +206,7 @@ impl App {
         let catalog = Catalog::load();
         let settings = settings::load();
         let prefs = Prefs::load();
+        motion::set_reduced(&cc.egui_ctx, prefs.reduce_motion);
         let zone_id = if catalog.zone(prefs.zone).is_some() {
             prefs.zone
         } else {
@@ -232,6 +244,7 @@ impl App {
             class_scope: Scope::Pools,
             status: String::new(),
             camera,
+            flight: None,
             labels: Vec::new(),
             draped: HashMap::new(),
             stuck_keys: HashSet::new(),
@@ -324,6 +337,7 @@ impl App {
             self.loading = None;
             match loaded.result {
                 Ok((ground, doc)) => {
+                    self.flight = None;
                     self.with_gfx(|g| {
                         g.set_terrain(&self.rs.device, Some((&ground.positions, &ground.indices)));
                     });
@@ -502,10 +516,14 @@ impl App {
             .height_at(c[0] as f32, c[1] as f32, hint)
             .or(hint)
             .unwrap_or(0.0);
-        self.camera.look_at(
-            Vec3::new(c[0] as f32, y, c[1] as f32),
-            (radius * 2.2).max(40.0),
-        );
+        self.flight = Some(Flight {
+            from: self.camera.pose(),
+            to: Pose::above(
+                Vec3::new(c[0] as f32, y, c[1] as f32),
+                (radius * 2.2).max(40.0),
+            ),
+            start: None,
+        });
     }
 
     fn select(&mut self, id: Option<String>) {
@@ -654,13 +672,17 @@ fn floating() -> egui::Frame {
         })
 }
 
-fn loading_card(ui: &mut Ui, rect: Rect, title: &str) {
-    ui.painter().rect_filled(rect, 0.0, theme::SCRIM);
+// `shown` runs 0 to 1 as loading starts and back as it ends; the dimming follows it both ways.
+fn loading_card(ui: &mut Ui, rect: Rect, title: Option<&str>, shown: f32) {
+    ui.painter()
+        .rect_filled(rect, 0.0, theme::SCRIM.gamma_multiply(shown));
+    let Some(title) = title else { return };
     egui::Area::new(ui.scope_id().with("loading"))
         .order(egui::Order::Foreground)
         .pivot(Align2::CENTER_CENTER)
-        .fixed_pos(rect.center())
+        .fixed_pos(rect.center() + egui::vec2(0.0, (1.0 - shown) * motion::RISE))
         .show(ui.ctx(), |ui| {
+            ui.multiply_opacity(shown);
             floating()
                 .inner_margin(Margin::symmetric(20, 16))
                 .show(ui, |ui| {
@@ -688,8 +710,14 @@ impl eframe::App for App {
             });
         }
 
+        let page = motion::toggle(
+            &ctx,
+            egui::Id::unique("settings-page"),
+            self.settings_draft.is_some(),
+            motion::STATE,
+        );
         if self.settings_draft.is_some() {
-            self.settings_page(ui);
+            self.settings_page(ui, page);
         } else {
             self.shortcuts(&ctx);
             let bar = |fill| egui::Frame::new().fill(fill);

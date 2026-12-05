@@ -50,6 +50,190 @@ pub mod icon {
     pub const STAR: &str = "\u{e176}";
 }
 
+pub mod motion {
+    use egui::{Context, Id, Ui};
+    use std::hash::{Hash, Hasher};
+
+    pub const FAST: f32 = 0.12;
+    pub const STATE: f32 = 0.18;
+    pub const MOVE: f32 = 0.4;
+    pub const RISE: f32 = 6.0;
+
+    // Hairline's curve, cubic-bezier(0.2, 0.7, 0.2, 1).
+    pub fn ease(t: f32) -> f32 {
+        const X: [f32; 2] = [0.2, 0.2];
+        const Y: [f32; 2] = [0.7, 1.0];
+        let bezier = |s: f32, [p1, p2]: [f32; 2]| {
+            let r = 1.0 - s;
+            3.0 * r * r * s * p1 + 3.0 * r * s * s * p2 + s * s * s
+        };
+        if t <= 0.0 {
+            return 0.0;
+        }
+        if t >= 1.0 {
+            return 1.0;
+        }
+        let (mut lo, mut hi) = (0.0, 1.0);
+        for _ in 0..16 {
+            let mid = f32::midpoint(lo, hi);
+            if bezier(mid, X) < t {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        bezier(f32::midpoint(lo, hi), Y)
+    }
+
+    // Reduce motion is kept as egui's own animation time, so its widgets follow it too.
+    pub fn set_reduced(ctx: &Context, reduced: bool) {
+        ctx.all_styles_mut(|s| s.animation_time = if reduced { 0.0 } else { FAST });
+    }
+
+    pub fn time(ctx: &Context, secs: f32) -> f32 {
+        if ctx.global_style().animation_time > 0.0 {
+            secs
+        } else {
+            0.0
+        }
+    }
+
+    #[derive(Clone, Copy)]
+    pub struct Slide {
+        from: f32,
+        to: f32,
+        start: f64,
+    }
+
+    impl Slide {
+        pub fn at_rest(value: f32) -> Slide {
+            Slide {
+                from: value,
+                to: value,
+                start: f64::NEG_INFINITY,
+            }
+        }
+
+        fn progress(&self, now: f64, secs: f32) -> f32 {
+            if secs <= 0.0 {
+                return 1.0;
+            }
+            ((now - self.start) / f64::from(secs)).clamp(0.0, 1.0) as f32
+        }
+
+        pub fn value(&self, now: f64, secs: f32) -> f32 {
+            self.from + (self.to - self.from) * ease(self.progress(now, secs))
+        }
+
+        pub fn moving(&self, now: f64, secs: f32) -> bool {
+            self.progress(now, secs) < 1.0
+        }
+
+        // A new target starts from wherever the value is now.
+        pub fn aim(&mut self, target: f32, now: f64, secs: f32) {
+            if (self.to - target).abs() > f32::EPSILON {
+                *self = Slide {
+                    from: self.value(now, secs),
+                    to: target,
+                    start: now,
+                };
+            }
+        }
+    }
+
+    pub fn slide(ctx: &Context, id: Id, target: f32, secs: f32) -> f32 {
+        let secs = time(ctx, secs);
+        let now = ctx.input(|i| i.time);
+        let slide = ctx.data_mut(|d| {
+            let slide = d.get_temp_mut_or_insert_with(id, || Slide::at_rest(target));
+            slide.aim(target, now, secs);
+            *slide
+        });
+        if slide.moving(now, secs) {
+            ctx.request_repaint();
+        }
+        slide.value(now, secs)
+    }
+
+    pub fn toggle(ctx: &Context, id: Id, on: bool, secs: f32) -> f32 {
+        slide(ctx, id, f32::from(u8::from(on)), secs)
+    }
+
+    // 0 to 1 again each time `key` changes. The first key shows at once.
+    pub fn appear(ctx: &Context, id: Id, key: impl Hash, secs: f32) -> f32 {
+        let secs = time(ctx, secs);
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        key.hash(&mut hasher);
+        let key = hasher.finish();
+        let now = ctx.input(|i| i.time);
+        let start = ctx.data_mut(|d| {
+            let seen = d.get_temp_mut_or_insert_with(id, || (key, f64::NEG_INFINITY));
+            if seen.0 != key {
+                *seen = (key, now);
+            }
+            seen.1
+        });
+        if secs <= 0.0 || now - start >= f64::from(secs) {
+            return 1.0;
+        }
+        ctx.request_repaint();
+        ease(((now - start) / f64::from(secs)) as f32)
+    }
+
+    // Fades a block in and tells how far it still has to rise.
+    pub fn enter(ui: &mut Ui, t: f32) -> f32 {
+        ui.multiply_opacity(t);
+        (1.0 - t) * RISE
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn the_curve_starts_fast_and_lands_softly() {
+            assert!(ease(0.0).abs() < 1e-3);
+            assert!((ease(1.0) - 1.0).abs() < 1e-3);
+            assert!(
+                ease(0.25) > 0.6,
+                "most of the way after a quarter of the time"
+            );
+            let mut last = 0.0;
+            for i in 0..=100 {
+                let v = ease(i as f32 / 100.0);
+                assert!(v >= last - 1e-4 && v <= 1.0 + 1e-4);
+                last = v;
+            }
+        }
+
+        #[test]
+        fn a_slide_ends_and_a_new_target_starts_from_where_it_is() {
+            let mut s = Slide::at_rest(0.0);
+            assert!(!s.moving(5.0, STATE));
+            s.aim(1.0, 10.0, STATE);
+            assert!(s.moving(10.05, STATE));
+            let part = s.value(10.05, STATE);
+            assert!(part > 0.0 && part < 1.0);
+            s.aim(0.0, 10.05, STATE);
+            assert!((s.value(10.05, STATE) - part).abs() < 1e-5);
+            assert!(!s.moving(11.0, STATE));
+            assert!(s.value(11.0, STATE).abs() < 1e-5);
+        }
+
+        #[test]
+        fn no_time_means_no_motion() {
+            let mut s = Slide::at_rest(0.0);
+            s.aim(1.0, 10.0, 0.0);
+            assert!(!s.moving(10.0, 0.0));
+            assert!((s.value(10.0, 0.0) - 1.0).abs() < 1e-5);
+        }
+    }
+}
+
+pub fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
+    a.lerp_to_gamma(b, t.clamp(0.0, 1.0))
+}
+
 pub fn mono(size: f32) -> FontId {
     FontId::new(size, FontFamily::Monospace)
 }
@@ -182,25 +366,35 @@ pub fn icon_button(ui: &mut Ui, glyph: &str, on: bool, enabled: bool) -> Respons
         },
     );
     if ui.is_rect_visible(rect) {
-        let hovered = enabled && response.hovered();
-        if on || hovered {
-            ui.painter()
-                .rect_filled(rect, CornerRadius::same(R), SURFACE_3);
-        }
-        let color = if !enabled {
-            TEXT_GHOST.gamma_multiply(0.6)
-        } else if on {
-            ACCENT
-        } else if hovered {
-            TEXT_STRONG
+        let ctx = ui.ctx();
+        let hover = motion::toggle(
+            ctx,
+            response.id.with("hover"),
+            enabled && response.hovered(),
+            motion::FAST,
+        );
+        let press = motion::toggle(
+            ctx,
+            response.id.with("press"),
+            response.is_pointer_button_down_on(),
+            motion::FAST,
+        );
+        let lit = motion::toggle(ctx, response.id.with("on"), on, motion::STATE);
+        ui.painter().rect_filled(
+            rect.shrink(press),
+            CornerRadius::same(R),
+            SURFACE_3.gamma_multiply(hover.max(lit)),
+        );
+        let color = if enabled {
+            mix(mix(TEXT_FAINT, TEXT_STRONG, hover), ACCENT, lit)
         } else {
-            TEXT_FAINT
+            TEXT_GHOST.gamma_multiply(0.6)
         };
         ui.painter().text(
             rect.center(),
             egui::Align2::CENTER_CENTER,
             glyph,
-            icons(16.0),
+            icons(16.0 - press),
             color,
         );
     }
@@ -220,33 +414,44 @@ pub fn segmented<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, options: &[(T,
             let width = ((ui.available_width() - 2.0 * (options.len() as f32 - 1.0))
                 / options.len() as f32)
                 .floor();
+            let thumb = ui.scope_id().with("thumb");
+            let index = options.iter().position(|(o, _)| *o == *value).unwrap_or(0);
+            let at = motion::slide(ui.ctx(), thumb, index as f32, motion::STATE);
             ui.horizontal(|ui| {
+                let size = Vec2::new(width, 26.0);
+                // Drawn once the first option's place is known, but under the text.
+                let slot = ui.painter().add(egui::Shape::Noop);
+                let mut first = None;
                 for (option, text) in options {
                     let on = *value == *option;
-                    let (rect, response) =
-                        ui.allocate_exact_size(Vec2::new(width, 26.0), Sense::click());
-                    if on {
-                        ui.painter()
-                            .rect_filled(rect, CornerRadius::same(R - 2), SURFACE_3);
-                    }
-                    let color = if on {
-                        TEXT_STRONG
-                    } else if response.hovered() {
-                        TEXT
-                    } else {
-                        TEXT_MUTED
-                    };
+                    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+                    first.get_or_insert(rect.min);
+                    let ctx = ui.ctx();
+                    let hover = motion::toggle(
+                        ctx,
+                        response.id.with("hover"),
+                        response.hovered(),
+                        motion::FAST,
+                    );
+                    let lit = motion::toggle(ctx, response.id.with("on"), on, motion::STATE);
                     ui.painter().text(
                         rect.center(),
                         egui::Align2::CENTER_CENTER,
                         text,
                         FontId::proportional(FS_SM),
-                        color,
+                        mix(mix(TEXT_MUTED, TEXT, hover), TEXT_STRONG, lit),
                     );
                     if response.clicked() && !on {
                         *value = *option;
                         changed = true;
                     }
+                }
+                if let Some(first) = first {
+                    let rect =
+                        egui::Rect::from_min_size(first + Vec2::new(at * (width + 2.0), 0.0), size);
+                    let shape =
+                        egui::Shape::rect_filled(rect, CornerRadius::same(R - 2), SURFACE_3);
+                    ui.painter().set(slot, shape);
                 }
             });
         });
@@ -254,6 +459,8 @@ pub fn segmented<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, options: &[(T,
 }
 
 pub struct Row<'a> {
+    // Names the row's animations, so they stay with it when the list scrolls.
+    pub key: egui::Id,
     pub swatch: Option<Color32>,
     pub star: bool,
     pub name: &'a str,
@@ -269,13 +476,19 @@ pub fn row(ui: &mut Ui, row: &Row<'_>) -> Response {
         return response;
     }
     let painter = ui.painter_at(rect);
-    if row.on || response.hovered() {
-        painter.rect_filled(rect, CornerRadius::same(R), SURFACE_3);
-    }
-    if row.on {
+    let ctx = ui.ctx();
+    let hover = motion::toggle(ctx, row.key.with("hover"), response.hovered(), motion::FAST);
+    let lit = motion::toggle(ctx, row.key.with("on"), row.on, motion::STATE);
+    painter.rect_filled(
+        rect,
+        CornerRadius::same(R),
+        SURFACE_3.gamma_multiply(hover.max(lit)),
+    );
+    if lit > 0.0 {
+        let half = (rect.height() / 2.0 - 6.0) * lit;
         let bar = egui::Rect::from_min_max(
-            rect.left_top() + Vec2::new(0.0, 6.0),
-            rect.left_bottom() + Vec2::new(2.0, -6.0),
+            egui::pos2(rect.left(), rect.center().y - half),
+            egui::pos2(rect.left() + 2.0, rect.center().y + half),
         );
         painter.rect_filled(bar, CornerRadius::same(1), ACCENT);
     }
@@ -306,13 +519,7 @@ pub fn row(ui: &mut Ui, row: &Row<'_>) -> Response {
         meta,
         TEXT_FAINT,
     );
-    let color = if row.on {
-        TEXT_STRONG
-    } else if response.hovered() {
-        TEXT
-    } else {
-        TEXT_MUTED
-    };
+    let color = mix(mix(TEXT_MUTED, TEXT, hover), TEXT_STRONG, lit);
     let name = painter.layout_no_wrap(row.name.to_owned(), FontId::proportional(FS_NAV), color);
     let clip = egui::Rect::from_min_max(rect.left_top(), egui::pos2(meta_x - 8.0, rect.bottom()));
     painter

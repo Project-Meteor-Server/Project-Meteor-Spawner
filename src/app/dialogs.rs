@@ -2,12 +2,14 @@
 
 use super::{App, Confirm, Pending};
 use crate::settings::{Folder, Settings, FOLDERS};
-use crate::theme::{self, icon};
+use crate::theme::{self, icon, motion};
 use egui::{Align, CornerRadius, Key, Layout, Margin, RichText, Stroke, Ui, Vec2};
 use std::path::Path;
 
 const SETTINGS_WIDTH: f32 = 680.0;
 const FOLDERS_NOTE: &str = "The app only reads inside these folders, and only writes region files.";
+const REDUCE_MOTION_NOTE: &str =
+    "Things change at once instead of fading or sliding, and the camera jumps instead of flying.";
 const RELOAD_WARNING: &str =
     "Changing folders reloads the zone, and its regions have changes that aren't saved.";
 
@@ -85,7 +87,7 @@ fn folder_field(ui: &mut Ui, folder: &Folder, value: &mut String) {
 }
 
 impl App {
-    pub(super) fn settings_page(&mut self, ui: &mut Ui) {
+    pub(super) fn settings_page(&mut self, ui: &mut Ui, shown: f32) {
         let Some(mut draft) = self.settings_draft.clone() else {
             return;
         };
@@ -97,12 +99,15 @@ impl App {
             let scroll = egui::ScrollArea::vertical().auto_shrink(false);
             scroll.show(ui, |ui| {
                 let side = ((ui.available_width() - SETTINGS_WIDTH) / 2.0).max(24.0);
-                ui.add_space(20.0);
+                let rise = motion::enter(ui, shown);
+                ui.add_space(20.0 + rise);
                 ui.horizontal_top(|ui| {
                     ui.add_space(side);
                     ui.vertical(|ui| {
                         ui.set_width(SETTINGS_WIDTH.min(ui.available_width() - 24.0));
                         folder_fields(ui, &mut draft);
+                        ui.add_space(20.0);
+                        self.motion_switch(ui);
                         ui.add_space(20.0);
                         let (saved, cancelled) = self.settings_buttons(ui, &draft);
                         save = saved;
@@ -119,6 +124,21 @@ impl App {
         } else {
             self.settings_draft = Some(draft);
         }
+    }
+
+    fn motion_switch(&mut self, ui: &mut Ui) {
+        let heading = RichText::new("Motion")
+            .size(theme::FS_LG)
+            .color(theme::TEXT_STRONG)
+            .strong();
+        ui.label(heading);
+        if ui
+            .checkbox(&mut self.prefs.reduce_motion, "Reduce motion")
+            .changed()
+        {
+            motion::set_reduced(ui.ctx(), self.prefs.reduce_motion);
+        }
+        theme::hint(ui, REDUCE_MOTION_NOTE);
     }
 
     // What is wrong, if anything, then Cancel and Save. Returns which of the two was clicked.
@@ -164,6 +184,12 @@ impl App {
     }
 
     pub(super) fn confirm_dialog(&mut self, ctx: &egui::Context) {
+        let shown = motion::toggle(
+            ctx,
+            egui::Id::unique("confirm-shown"),
+            self.confirm.is_some(),
+            motion::STATE,
+        );
         let Some(confirm) = &self.confirm else { return };
         let mut answer = None;
         let frame = egui::Frame::new()
@@ -173,8 +199,9 @@ impl App {
             .inner_margin(Margin::same(20));
         let modal = egui::Modal::new(egui::Id::unique("confirm"))
             .frame(frame)
-            .backdrop_color(theme::SCRIM)
+            .backdrop_color(theme::SCRIM.gamma_multiply(shown))
             .show(ctx, |ui| {
+                ui.multiply_opacity(shown);
                 ui.set_width(400.0);
                 ui.label(
                     RichText::new(confirm.title)

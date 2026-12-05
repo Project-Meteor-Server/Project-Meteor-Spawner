@@ -5,7 +5,7 @@ use crate::camera::{Camera, Move};
 use crate::gfx::{Draw, Globals};
 use crate::ground::Ground;
 use crate::regions::{closest_on_segment, point_in_polygon, polygon_area, round2, Num};
-use crate::theme::{self, icon};
+use crate::theme::{self, icon, motion};
 use eframe::egui_wgpu;
 use egui::{Align2, CornerRadius, Key, Margin, Pos2, Rect, RichText, Sense, Stroke, Ui, Vec2};
 use glam::Vec3;
@@ -63,6 +63,7 @@ impl App {
             aspect: rect.width() / rect.height().max(1.0),
         };
 
+        self.advance_flight(ui.ctx());
         self.steer(ui, &response);
         self.pointer(ui, &response, view);
         if self.scene_stale {
@@ -77,11 +78,46 @@ impl App {
             self.paint_labels(ui, view);
         }
         self.toolbar(ui, rect);
-        if self.tool == Tool::Draw {
-            self.draw_hint(ui, rect);
+        let ctx = ui.ctx().clone();
+        let drawing = motion::toggle(
+            &ctx,
+            ui.scope_id().with("drawing"),
+            self.tool == Tool::Draw,
+            motion::STATE,
+        );
+        if drawing > 0.0 {
+            self.draw_hint(ui, rect, drawing);
         }
-        if let Some((_, title)) = &self.loading {
-            loading_card(ui, rect, title);
+        let loading = motion::toggle(
+            &ctx,
+            ui.scope_id().with("loading-shown"),
+            self.loading.is_some(),
+            motion::STATE,
+        );
+        if loading > 0.0 {
+            let title = self.loading.as_ref().map(|(_, title)| title.as_str());
+            loading_card(ui, rect, title, loading);
+        }
+    }
+
+    fn advance_flight(&mut self, ctx: &egui::Context) {
+        let Some(flight) = &mut self.flight else {
+            return;
+        };
+        let secs = motion::time(ctx, motion::MOVE);
+        let now = ctx.input(|i| i.time);
+        let start = *flight.start.get_or_insert(now);
+        let t = if secs > 0.0 {
+            ((now - start) / f64::from(secs)).min(1.0) as f32
+        } else {
+            1.0
+        };
+        self.camera
+            .set_pose(flight.from.toward(flight.to, motion::ease(t)));
+        if t < 1.0 {
+            ctx.request_repaint();
+        } else {
+            self.flight = None;
         }
     }
 
@@ -90,6 +126,7 @@ impl App {
             || response.dragged_by(egui::PointerButton::Middle)
         {
             let d = response.drag_delta();
+            self.flight = None;
             self.camera.look(d.x, d.y);
         }
         if response.hovered() {
@@ -119,6 +156,7 @@ impl App {
             }
         });
         if m.forward != 0.0 || m.right != 0.0 || m.up != 0.0 {
+            self.flight = None;
             self.camera.fly(ui.input(|i| i.stable_dt).min(0.1), m);
             ui.ctx().request_repaint();
         }
@@ -438,7 +476,7 @@ impl App {
         self.scene_stale = true;
     }
 
-    fn draw_hint(&self, ui: &Ui, rect: Rect) {
+    fn draw_hint(&self, ui: &Ui, rect: Rect, shown: f32) {
         let name = self.picked_class().map_or("", |c| c.name.as_str());
         let n = self.draft.len();
         let plural = if n == 1 { "" } else { "s" };
@@ -446,8 +484,12 @@ impl App {
         egui::Area::new(ui.scope_id().with("draw-hint"))
             .order(egui::Order::Foreground)
             .pivot(Align2::CENTER_BOTTOM)
-            .fixed_pos(egui::pos2(rect.center().x, rect.bottom() - 12.0))
+            .fixed_pos(egui::pos2(
+                rect.center().x,
+                rect.bottom() - 12.0 + (1.0 - shown) * motion::RISE,
+            ))
             .show(ui.ctx(), |ui| {
+                ui.multiply_opacity(shown);
                 let frame = floating().inner_margin(Margin::symmetric(12, 6));
                 frame.show(ui, |ui| {
                     ui.horizontal(|ui| {

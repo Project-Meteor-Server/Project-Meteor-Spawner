@@ -191,7 +191,8 @@ binary bigger must say by how much, and why, in the pull request.
   app runs.
 - Read big game files in pieces. Don't read a whole archive to get one model.
 - Upload textures at the size they are drawn, and free the CPU copy once it is on the GPU.
-- Redraw only when something changed. An idle window should use no CPU.
+- Redraw only when something changed. An idle window should use no CPU. Animations follow
+  [MOTION.md](MOTION.md): they end, and ask for repaints only while they run.
 - If a change could raise memory use (a new cache, more data kept per zone), measure the app's memory before
   and after with the same zone open and idle, and put both numbers in the pull request.
 

@@ -19,6 +19,38 @@ pub struct Move {
     pub boost: bool,
 }
 
+// Where the camera is and which way it looks.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Pose {
+    pub pos: Vec3,
+    pub yaw: f32,
+    pub pitch: f32,
+}
+
+impl Pose {
+    // Above `target`, looking down at it.
+    pub fn above(target: Vec3, distance: f32) -> Pose {
+        let pos = target + Vec3::new(0.0, distance * 0.8, distance * 0.6);
+        let d = target - pos;
+        Pose {
+            pos,
+            yaw: d.x.atan2(d.z),
+            pitch: d.y.atan2(d.x.hypot(d.z)),
+        }
+    }
+
+    // Part of the way to `to`, turning the short way round.
+    pub fn toward(self, to: Pose, t: f32) -> Pose {
+        use std::f32::consts::{PI, TAU};
+        let turn = (to.yaw - self.yaw + PI).rem_euclid(TAU) - PI;
+        Pose {
+            pos: self.pos.lerp(to.pos, t),
+            yaw: self.yaw + turn * t,
+            pitch: self.pitch + (to.pitch - self.pitch) * t,
+        }
+    }
+}
+
 impl Default for Camera {
     fn default() -> Self {
         Camera {
@@ -46,12 +78,22 @@ impl Camera {
         proj * glam::camera::rh::view::look_to_mat4(self.pos, self.look_dir(), Vec3::Y)
     }
 
-    // Puts the camera above `target`, looking down at it.
+    pub fn pose(&self) -> Pose {
+        Pose {
+            pos: self.pos,
+            yaw: self.yaw,
+            pitch: self.pitch,
+        }
+    }
+
+    pub fn set_pose(&mut self, pose: Pose) {
+        self.pos = pose.pos;
+        self.yaw = pose.yaw;
+        self.pitch = pose.pitch;
+    }
+
     pub fn look_at(&mut self, target: Vec3, distance: f32) {
-        self.pos = target + Vec3::new(0.0, distance * 0.8, distance * 0.6);
-        let d = target - self.pos;
-        self.yaw = d.x.atan2(d.z);
-        self.pitch = d.y.atan2(d.x.hypot(d.z));
+        self.set_pose(Pose::above(target, distance));
     }
 
     pub fn look(&mut self, dx: f32, dy: f32) {
@@ -95,6 +137,28 @@ impl Camera {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_flight_turns_the_short_way_and_ends_on_its_target() {
+        let from = Pose {
+            pos: Vec3::ZERO,
+            yaw: 3.0,
+            pitch: -0.2,
+        };
+        let to = Pose {
+            pos: Vec3::new(10.0, 0.0, 0.0),
+            yaw: -3.0,
+            pitch: -1.0,
+        };
+        let mid = from.toward(to, 0.5);
+        assert!(mid.yaw > 3.0, "through pi, not back through zero");
+        assert!((mid.pos.x - 5.0).abs() < 1e-5);
+        let end = from.toward(to, 1.0);
+        assert!((end.yaw.sin() - to.yaw.sin()).abs() < 1e-5);
+        assert!((end.yaw.cos() - to.yaw.cos()).abs() < 1e-5);
+        assert!((end.pitch - to.pitch).abs() < 1e-6);
+        assert_eq!(end.pos, to.pos);
+    }
 
     #[test]
     fn a_projected_point_sits_on_its_own_ray() {

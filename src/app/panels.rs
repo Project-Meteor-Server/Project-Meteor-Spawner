@@ -3,6 +3,7 @@
 use super::{App, LeftTab, Scope, Tool, MOD};
 use crate::data::{ActorClass, Zone};
 use crate::regions::{polygon_area, Nm, Num, Region};
+use crate::theme::motion;
 use crate::theme::{self, icon};
 use egui::{Align, CornerRadius, Layout, Margin, RichText, Sense, Stroke, Ui, Vec2};
 use std::path::Path;
@@ -143,6 +144,7 @@ impl App {
                             let row = theme::row(
                                 ui,
                                 &theme::Row {
+                                    key: egui::Id::unique(("region", &r.id)),
                                     swatch: Some(theme::class_color(r.actor_class_id)),
                                     star: !r.nm.is_empty(),
                                     name: &r.name,
@@ -219,6 +221,7 @@ impl App {
                             let row = theme::row(
                                 ui,
                                 &theme::Row {
+                                    key: egui::Id::unique(("class", c.id)),
                                     swatch: Some(theme::class_color(c.id)),
                                     star: c.nm,
                                     name: &c.name,
@@ -271,6 +274,13 @@ impl App {
         let mut edited = region.clone();
         let mut delete = false;
 
+        let shown = motion::appear(
+            ui.ctx(),
+            ui.scope_id().with("region-shown"),
+            &region.id,
+            motion::STATE,
+        );
+        ui.multiply_opacity(shown);
         region_title(ui, &region);
         theme::hairline(ui);
         egui::ScrollArea::vertical()
@@ -364,13 +374,12 @@ impl App {
             } else {
                 &self.status
             };
+            // New text arrives bright, then settles.
+            let settled =
+                motion::appear(ui.ctx(), ui.scope_id().with("status"), status, motion::MOVE);
+            let color = theme::mix(theme::TEXT, theme::TEXT_FAINT, settled);
             ui.add(
-                egui::Label::new(
-                    RichText::new(status)
-                        .size(theme::FS_XS)
-                        .color(theme::TEXT_FAINT),
-                )
-                .truncate(),
+                egui::Label::new(RichText::new(status).size(theme::FS_XS).color(color)).truncate(),
             );
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.add_space(12.0);
