@@ -469,7 +469,8 @@ impl App {
             self.scene_stale = true;
         }
         let tip = format!(
-            "Where monsters can walk ({} triangles; water is blue)",
+            "Where monsters can reach ({} triangles). Water is blue; red is ground the game \
+             would draw a monster off, so monsters keep off it",
             self.navmesh
         );
         if theme::icon_button(ui, icon::NAVMESH, self.prefs.navmesh, self.navmesh > 0)

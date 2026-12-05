@@ -11,8 +11,9 @@ use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
-// The drop list is only read: some seeds look rows up in it while adding groups.
-const TABLES: [&str; 8] = [
+// The drop list is only read: some seeds look rows up in it while adding groups. The last two
+// only add points to the navmesh's seeds and may be missing.
+const TABLES: [&str; 10] = [
     "server_zones",
     "server_battlenpc_spawn_locations",
     "server_battlenpc_groups",
@@ -21,6 +22,8 @@ const TABLES: [&str; 8] = [
     "gamedata_actor_class",
     "gamedata_actor_appearance",
     "server_battlenpc_drop_list",
+    "server_eventnpc_spawn_locations",
+    "server_seamless_zonechange_bounds",
 ];
 // Names the seeds give monsters and which of their groups are notorious monsters.
 const MANIFEST: &str = "seed/seed_bnpc_manifest.csv";
@@ -28,7 +31,7 @@ const MAX_SQL_FILES: usize = 1024;
 const MAX_SQL_BYTES: u64 = 64 << 20;
 const MAX_CACHE_BYTES: u64 = 64 << 20;
 // Raise when what the cache holds, or how it is worked out, changes.
-const CACHE_VERSION: u32 = 1;
+const CACHE_VERSION: u32 = 2;
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct Zone {
@@ -89,6 +92,9 @@ pub struct Catalog {
     pub classes: Vec<ActorClass>,
     pub class_index: HashMap<u32, usize>,
     pub legacy: HashMap<u32, Vec<LegacySpawn>>,
+    // Other places people are known to reach in each zone, beside the old spawns: where npcs
+    // stand and the middles of seamless zone crossings. A height of 0 means it isn't known.
+    pub seeds: HashMap<u32, Vec<[f32; 3]>>,
     // SQL statements on the tables read that couldn't be followed.
     pub skipped: usize,
 }
@@ -98,6 +104,7 @@ impl Catalog {
         mut zones: Vec<Zone>,
         classes: Vec<ActorClass>,
         legacy: HashMap<u32, Vec<LegacySpawn>>,
+        seeds: HashMap<u32, Vec<[f32; 3]>>,
         skipped: usize,
     ) -> Catalog {
         zones.retain(|z| !z.layouts.is_empty());
@@ -108,6 +115,7 @@ impl Catalog {
             classes,
             class_index,
             legacy,
+            seeds,
             skipped,
         }
     }
@@ -118,6 +126,14 @@ impl Catalog {
 
     pub fn zone(&self, id: u32) -> Option<&Zone> {
         self.zones.iter().find(|z| z.id == id)
+    }
+
+    // Where the navmesh is known to be reached in a zone: the old spawns, then the other seeds.
+    pub fn zone_seeds(&self, id: u32) -> Vec<[f32; 3]> {
+        let spawns = self.legacy.get(&id).into_iter().flatten().map(|s| s.p);
+        spawns
+            .chain(self.seeds.get(&id).into_iter().flatten().copied())
+            .collect()
     }
 }
 
@@ -191,6 +207,7 @@ struct CacheOut<'a> {
     zones: &'a [Zone],
     classes: &'a [ActorClass],
     legacy: &'a HashMap<u32, Vec<LegacySpawn>>,
+    seeds: &'a HashMap<u32, Vec<[f32; 3]>>,
     skipped: usize,
 }
 
@@ -200,6 +217,7 @@ struct CacheIn {
     zones: Vec<Zone>,
     classes: Vec<ActorClass>,
     legacy: HashMap<u32, Vec<LegacySpawn>>,
+    seeds: HashMap<u32, Vec<[f32; 3]>>,
     skipped: usize,
 }
 
@@ -208,7 +226,7 @@ fn read_cache(file: &Path, key: &str) -> Option<Catalog> {
         return None;
     }
     let c: CacheIn = serde_json::from_slice(&std::fs::read(file).ok()?).ok()?;
-    (c.key == key).then(|| Catalog::new(c.zones, c.classes, c.legacy, c.skipped))
+    (c.key == key).then(|| Catalog::new(c.zones, c.classes, c.legacy, c.seeds, c.skipped))
 }
 
 // Written beside and then moved over the old file, so a crash never leaves half a cache.
@@ -220,6 +238,7 @@ fn write_cache(file: &Path, key: &str, catalog: &Catalog) -> Result<(), String> 
         zones: &catalog.zones,
         classes: &catalog.classes,
         legacy: &catalog.legacy,
+        seeds: &catalog.seeds,
         skipped: catalog.skipped,
     })
     .map_err(|e| e.to_string())?;
@@ -538,7 +557,67 @@ fn assemble(
                 .collect(),
         })
         .collect();
-    Ok(Catalog::new(zones, classes, legacy, db.skipped))
+    Ok(Catalog::new(zones, classes, legacy, seeds(db), db.skipped))
+}
+
+// navgen's seeds beside the battle npcs, as tools/seed/export_mapobj.py exports them from Meteor.
+fn seeds(db: &Database) -> HashMap<u32, Vec<[f32; 3]>> {
+    let mut out: HashMap<u32, Vec<[f32; 3]>> = HashMap::new();
+    let real = |r: &[Value], at: usize| r.get(at).and_then(Value::real).unwrap_or(0.0) as f32;
+    let name = "server_eventnpc_spawn_locations";
+    if let Ok(t) = table(db, name) {
+        if let Ok([zone, x, y, z]) =
+            columns(t, name, ["zoneid", "positionx", "positiony", "positionz"])
+        {
+            for r in &t.rows {
+                if let Some(zone) = id(r, zone) {
+                    out.entry(zone)
+                        .or_default()
+                        .push([real(r, x), real(r, y), real(r, z)]);
+                }
+            }
+        }
+    }
+    // The table keeps each side's box as x1, y1, x2, y2 for the first zone and x1, x2, y1, y2 for
+    // the second, with "y" meaning the world's z. The box's middle is where people cross.
+    let name = "server_seamless_zonechange_bounds";
+    if let Ok(t) = table(db, name) {
+        let sides = [
+            columns(
+                t,
+                name,
+                [
+                    "zoneid1",
+                    "zone1_boundingbox_x1",
+                    "zone1_boundingbox_x2",
+                    "zone1_boundingbox_y1",
+                    "zone1_boundingbox_y2",
+                ],
+            ),
+            columns(
+                t,
+                name,
+                [
+                    "zoneid2",
+                    "zone2_boundingbox_x1",
+                    "zone2_boundingbox_x2",
+                    "zone2_boundingbox_y1",
+                    "zone2_boundingbox_y2",
+                ],
+            ),
+        ];
+        for [zone, x1, x2, z1, z2] in sides.into_iter().flatten() {
+            for r in &t.rows {
+                if let Some(zone) = id(r, zone) {
+                    let mid = |a, b| f32::midpoint(real(r, a), real(r, b));
+                    out.entry(zone)
+                        .or_default()
+                        .push([mid(x1, x2), 0.0, mid(z1, z2)]);
+                }
+            }
+        }
+    }
+    out
 }
 
 // "wild_boar" → "Wild Boar"
@@ -610,6 +689,15 @@ mod tests {
           PRIMARY KEY (`id`));
         INSERT INTO `gamedata_actor_appearance` VALUES (2104001,10023,2048),(2104002,10023,0),
           (2104003,10024,0),(1000001,1,0);
+        CREATE TABLE `server_eventnpc_spawn_locations` (`id` int, `zoneId` int, `positionX` float,
+          `positionY` float, `positionZ` float, PRIMARY KEY (`id`));
+        INSERT INTO `server_eventnpc_spawn_locations` VALUES (1,128,10,20,30);
+        CREATE TABLE `server_seamless_zonechange_bounds` (`id` int, `zoneId1` int, `zoneId2` int,
+          `zone1_boundingbox_x1` float, `zone1_boundingbox_y1` float,
+          `zone1_boundingbox_x2` float, `zone1_boundingbox_y2` float,
+          `zone2_boundingbox_x1` float, `zone2_boundingbox_x2` float,
+          `zone2_boundingbox_y1` float, `zone2_boundingbox_y2` float, PRIMARY KEY (`id`));
+        INSERT INTO `server_seamless_zonechange_bounds` VALUES (1,128,129,0,0,10,20,100,110,200,220);
     ";
 
     fn sample() -> Catalog {
@@ -682,6 +770,16 @@ mod tests {
         assert_eq!(ids, [31, 32, 33]);
         assert_eq!(spawns[1].p.map(|v| (v * 10.0).round() as i32), [15, 20, 30]);
         assert_eq!((spawns[1].c, spawns[1].lv), (2_104_001, [3, 5]));
+    }
+
+    #[test]
+    fn seeds_are_the_old_spawns_npcs_and_crossings() {
+        let c = sample();
+        let mut seeds = c.zone_seeds(128);
+        assert_eq!(seeds.len(), 5);
+        assert_eq!(seeds.split_off(3), [[10.0, 20.0, 30.0], [5.0, 0.0, 10.0]]);
+        assert_eq!(c.zone_seeds(129), [[105.0, 0.0, 210.0]]);
+        assert!(c.zone_seeds(1).is_empty());
     }
 
     #[test]

@@ -328,6 +328,7 @@ pub fn collision(game: &Path, layouts: &[u32], job: &Job) -> Result<Soup, String
                 object: shape.name,
                 kind: shape.kind,
                 file: shape.file,
+                switched: shape.switched,
             };
             let next = soup.groups.len() as u32;
             let group = *groups.entry(key.clone()).or_insert_with(|| {

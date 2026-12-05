@@ -17,8 +17,8 @@ Open a zone, fly around it, outline spawn regions on the ground and save. The ap
 what the server spawns.
 
 - **Native.** One Rust program built on `egui` and `wgpu`. No browser engine, no runtime to install.
-- **Small.** The release binary is under 6 MB. With a large zone open and drawn it uses about 300 MB of memory,
-  and an idle window uses no CPU.
+- **Small.** The release binary is under 6 MB. With a large zone open and drawn it uses about 230 MB of memory,
+  and under 400 MB while it loads. An idle window uses no CPU.
 - **Offline.** It makes no network requests.
 - **Careful with your files.** It reads only the folders you give it and writes only region files. It never
   writes to the game folder.
@@ -77,7 +77,9 @@ To try the app without touching your server's files, point Regions at a copy of 
 
 The app replays the SQL files in memory, the way a fresh import would: the dumps in name order, then the seeds
 in `seed/`, leaving out rollbacks. It needs no database server. What it reads is kept in the system cache
-folder (`meteor-spawner/catalog.json`) and read again only when an SQL file changes.
+folder (`meteor-spawner/catalog.json`) and read again only when an SQL file changes. Each zone's navmesh is
+kept there too (`meteor-spawner/navmesh/`, held under 512 MB) and built again only when the zone's collision or
+spawn points change.
 
 ## Using it
 
@@ -130,10 +132,13 @@ The app asks before it throws away changes you have not saved.
 ### Other things
 
 - **Legacy spawn points:** the toolbar can show the spawn points from Meteor's database, to draw regions around.
-- **Navmesh:** the toolbar can show where monsters can walk. The app builds it from the zone's collision the
-  way the server's navmesh tools do, as the last step of loading a zone; walkable water shows in blue. Doors
-  and other parts that open and close count as closed for now, and the zone files' own gates and rules are
-  not read yet.
+- **Navmesh:** the toolbar can show where monsters can reach. The app builds it from the zone's collision the
+  way the server's navmesh tools (navgen) do, as the last step of loading a zone: doors stand open, tiles
+  join, drops off ledges lead one way, and ground no spawn point, npc or zone crossing reaches is left out.
+  Walkable water shows in blue, and ground the game would draw a monster off (a cave roof, deep water) in
+  red, since monsters keep off it. The status bar says how many of those points are off the mesh. Lifts and
+  swinging gates count as standing still, the ground borrowed from the zone next door at a seamless border
+  isn't built, and navgen's own per-zone fixes aren't read.
 - **Reduce motion:** a switch in Settings turns off fades, slides and camera flights.
 
 ## Region files
@@ -152,7 +157,7 @@ behind the zone is that environment map, not the game's sky dome, and there are 
 sun shadows yet. Still to come:
 
 - Monster models
-- Fitting regions to walkable ground with the navmesh, and the navmesh's gates, drops and seams
+- Fitting regions to walkable ground with the navmesh, and the navmesh's moving gates and seams
 - The zone map
 
 The app is built and tested on macOS. Windows and Linux share the code but have had less testing.
@@ -189,6 +194,7 @@ src/
   app/          The 3D view, the panels and the dialogs
   regions.rs    Region files: read, edit, write
   ground.rs     Collision triangles: ray picks and ground height
+  navmesh.rs    The navmesh, built as the server's navgen builds it, and its cache (navmesh/)
   job.rs        A load's steps and progress
   data.rs       Zones, monsters and old spawn points from Meteor's SQL files, and their cache
   sql.rs        Replays SQL files into tables in memory

@@ -38,6 +38,8 @@ pub struct Shape {
     // The attribute node's own name, such as "s0f0_a_ground_h", and its kind (1, 2 or 16).
     pub name: String,
     pub kind: u32,
+    // Part of something a timeline switches on and off, such as a door.
+    pub switched: bool,
 }
 
 pub struct Layout<'a> {
@@ -241,7 +243,7 @@ impl<'a> Layout<'a> {
     // Every place a model stands.
     pub fn placements(&self) -> Vec<Placement> {
         let mut out = Vec::new();
-        self.visit(&mut |node, matrix| {
+        self.visit(&mut |node, matrix, _| {
             if let Some(model) = self.bg_model(node) {
                 out.push(Placement { model, matrix });
             }
@@ -252,7 +254,7 @@ impl<'a> Layout<'a> {
     // Every collision shape the layout places.
     pub fn shapes(&self) -> Vec<Shape> {
         let mut out = Vec::new();
-        self.visit(&mut |node, matrix| {
+        self.visit(&mut |node, matrix, switched| {
             if self.class_of(node) != Some(ATTRIBUTE) {
                 return;
             }
@@ -263,6 +265,7 @@ impl<'a> Layout<'a> {
                     matrix,
                     name: self.text(self.word(node, 2)?)?,
                     kind: self.word(node, 10)?,
+                    switched,
                 })
             })();
             out.extend(found);
@@ -271,10 +274,11 @@ impl<'a> Layout<'a> {
     }
 
     // Calls `f` with every node an InstanceObject places, directly or through the items of a
-    // UnitTree, and where it stands in the world.
-    fn visit(&self, f: &mut dyn FnMut(u32, Mat4)) {
+    // UnitTree, where it stands in the world, and whether its tree switches its collision.
+    fn visit(&self, f: &mut dyn FnMut(u32, Mat4, bool)) {
         let origin = Mat4::from_translation(self.origin);
         let mut left = MAX_PLACEMENTS;
+        let mut switched: HashMap<u32, bool> = HashMap::new();
         for (p, class) in &self.nodes {
             if class.as_deref() != Some(INSTANCE) || left == 0 {
                 continue;
@@ -288,19 +292,48 @@ impl<'a> Layout<'a> {
                 continue;
             };
             if self.class_of(target) == Some(UNIT_TREE) {
-                let items = (self.word(target, 12), self.word(target, 13));
-                let groups = (self.word(target, 9), self.word(target, 10));
-                if let (Some(at), Some(count)) = items {
-                    self.items(at, count, matrix, &mut left, f);
-                }
-                if let (Some(at), Some(count)) = groups {
-                    self.groups(at, count, matrix, 0, &mut left, f);
-                }
+                let on_off = *switched
+                    .entry(target)
+                    .or_insert_with(|| self.switches_collision(target));
+                self.tree(target, matrix, &mut left, &mut |node, m| f(node, m, on_off));
             } else {
                 left -= 1;
-                f(target, matrix);
+                f(target, matrix, false);
             }
         }
+    }
+
+    fn tree(&self, tree: u32, matrix: Mat4, left: &mut usize, f: &mut dyn FnMut(u32, Mat4)) {
+        let items = (self.word(tree, 12), self.word(tree, 13));
+        let groups = (self.word(tree, 9), self.word(tree, 10));
+        if let (Some(at), Some(count)) = items {
+            self.items(at, count, matrix, left, f);
+        }
+        if let (Some(at), Some(count)) = groups {
+            self.groups(at, count, matrix, 0, left, f);
+        }
+    }
+
+    // A tree holding a timeline with a LayCollisionOnOffClip turns its collision on and off: a
+    // door, or a wall that comes and goes. navgen's tools/dump_collision.py looks for the same
+    // clip; trees that only move their collision (lifts, swinging gates) are not found here.
+    fn switches_collision(&self, tree: u32) -> bool {
+        const CLIP: &[u8] = b"LayCollisionOnOffClip";
+        let mut nodes = Vec::new();
+        let mut left = MAX_PLACEMENTS;
+        self.tree(tree, Mat4::IDENTITY, &mut left, &mut |node, _| {
+            nodes.push(node);
+        });
+        nodes.into_iter().any(|node| {
+            if self.class_of(node) != Some(TIMELINE) {
+                return false;
+            }
+            let schedule = (|| {
+                let at = self.at(self.word(node, 5)?)?;
+                self.b.slice(at, self.word(node, 6)? as usize)
+            })();
+            schedule.is_some_and(|s| s.windows(CLIP.len()).any(|w| w == CLIP))
+        })
     }
 
     // Items and groups are 0x30-byte records that start with a position and carry their rotation

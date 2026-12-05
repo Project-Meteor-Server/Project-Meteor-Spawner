@@ -1,12 +1,23 @@
 // Where monsters can walk in a zone, built from its collision the way the server's navmesh tools
-// build it: navgen's lib/src/session.cpp sorts the triangles, and lib/src/tilebuild.cpp builds
-// each tile with Recast. Gates, drops, seams between zones and the zone files' own rules are not
-// here yet.
+// build it (navgen, docs/how-it-works.md): lib/src/session.cpp sorts the triangles,
+// lib/src/tilebuild.cpp builds each tile with Recast and marks where the client's ground probe
+// would misplace a monster, and lib/src/drops.cpp and lib/src/assemble.cpp join the tiles, add
+// drops off ledges and prune what no one reaches. Not ported: the ground borrowed from
+// neighbouring zones at seamless borders, gates the server can close, and navgen's per-zone hand
+// fixes, which live in its own repository.
+
+mod cache;
+mod grid;
+mod join;
+
+pub use cache::load_or_build;
 
 use crate::job::{Job, Step};
 use crate::xiv::collision::{Group, Soup};
+use grid::{height_at, TriGrid, Triangle};
 use rerecast::{
     Aabb3d, AreaType, BuildContoursFlags, DetailNavmesh, Heightfield, HeightfieldBuilder,
+    PolygonNavmesh,
 };
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -16,6 +27,16 @@ use std::sync::Mutex;
 pub const NULL: u8 = 0;
 pub const GROUND: u8 = 1;
 pub const WATER: u8 = 2;
+// Collision left out of the voxels: what can switch off, built open as navgen builds it.
+pub const SKIP: u8 = u8::MAX;
+
+// What else is known of a collision triangle.
+const PROBED: u8 = 1;
+const ONE_WAY: u8 = 2;
+
+// Polygon flags.
+pub const AVOIDED: u8 = 1;
+pub const PRUNED: u8 = 2;
 
 // navgen's build settings, in metres, with the voxel counts it works out from them.
 const CELL: f32 = 0.15;
@@ -33,6 +54,18 @@ const EDGE_LENGTH: u16 = 80;
 const POLYGON_CORNERS: u16 = 6;
 const SAMPLE_DISTANCE: f32 = CELL * 6.0;
 const SAMPLE_ERROR: f32 = CELL_HEIGHT;
+// The same in metres, as the voxels round them.
+const CLIMB_M: f32 = 0.3;
+const RADIUS_M: f32 = 0.6;
+const HEIGHT_M: f32 = 2.0;
+
+// The client places a monster the server moves where a ray from PROBE_UP above it, PROBE_DOWN
+// long, first meets the ground. Ground where that lands well off the mesh is avoided.
+const PROBE_UP: f32 = 1.0;
+const PROBE_DOWN: f32 = 10.0;
+const PROBE_ABOVE: f32 = 0.45;
+const PROBE_BELOW: f32 = 0.75;
+const PROBE_SLACK: f32 = 0.005;
 
 // A zone wider than this many tiles a side has collision far from where anything is.
 const MAX_TILES: usize = 1 << 16;
@@ -42,6 +75,7 @@ enum Class {
     Floor,
     Wall,
     Water,
+    Switched,
 }
 
 struct Rule {
@@ -60,8 +94,8 @@ const ANY: Rule = Rule {
     class: Class::Floor,
 };
 
-// navgen's rules.json, first match wins. Its first rule, for switchable trees such as doors, has
-// nothing to match until those are found, so the doors stand closed.
+// navgen's rules.json, first match wins. Its first rule, for collision that switches on and off,
+// is in `Facts::class`.
 const RULES: [Rule; 6] = [
     Rule {
         name: &["*_seap0_a*"],
@@ -103,6 +137,8 @@ struct Facts {
     name: String,
     suffix: &'static str,
     primitive: Option<&'static str>,
+    kind: u32,
+    switched: bool,
 }
 
 impl Facts {
@@ -130,10 +166,15 @@ impl Facts {
             name: format!("{object}_k{}_{:08X}", group.kind, group.file),
             suffix,
             primitive,
+            kind: group.kind,
+            switched: group.switched,
         }
     }
 
     fn class(&self, material: u8) -> Class {
+        if self.switched {
+            return Class::Switched;
+        }
         let any = |patterns: &[&str], text: &str| {
             patterns.is_empty() || patterns.iter().any(|p| glob(p, text))
         };
@@ -185,44 +226,85 @@ fn walkable(a: [f32; 3], b: [f32; 3], c: [f32; 3]) -> bool {
     length > 0.0 && n[1] / length > MAX_SLOPE.to_radians().cos()
 }
 
-// The area each of the soup's triangles is drawn into the voxels as.
-pub fn areas(soup: &Soup) -> Vec<u8> {
+// What the build needs to know of each collision triangle.
+#[derive(Default)]
+pub struct Surfaces {
+    // The area it is drawn into the voxels as, or SKIP.
+    pub areas: Vec<u8>,
+    bits: Vec<u8>,
+}
+
+pub fn surfaces(soup: &Soup) -> Surfaces {
     let facts: Vec<Facts> = soup.groups.iter().map(Facts::of).collect();
     let mut classes: HashMap<(u32, u8), Class> = HashMap::new();
     let corner = |k: u32| soup.positions.get(k as usize).copied();
-    soup.indices
+    let mut out = Surfaces::default();
+    for (t, (&group, &material)) in soup
+        .indices
         .as_chunks::<3>()
         .0
         .iter()
         .zip(soup.triangle_groups.iter().zip(&soup.materials))
-        .map(|(t, (&group, &material))| {
-            let Some(f) = facts.get(group as usize) else {
-                return NULL;
-            };
-            let class = *classes
-                .entry((group, material))
-                .or_insert_with(|| f.class(material));
-            let up = match (corner(t[0]), corner(t[1]), corner(t[2])) {
-                (Some(a), Some(b), Some(c)) => walkable(a, b, c),
-                _ => false,
-            };
-            match class {
-                Class::Floor if up => GROUND,
-                Class::Water if up => WATER,
-                _ => NULL,
-            }
-        })
-        .collect()
+    {
+        let Some(f) = facts.get(group as usize) else {
+            out.areas.push(NULL);
+            out.bits.push(0);
+            continue;
+        };
+        let class = *classes
+            .entry((group, material))
+            .or_insert_with(|| f.class(material));
+        let up = match (corner(t[0]), corner(t[1]), corner(t[2])) {
+            (Some(a), Some(b), Some(c)) => walkable(a, b, c),
+            _ => false,
+        };
+        // Switched ground is a lift or a gangplank, there to be walked on; anything else that
+        // switches stands open.
+        let area = match class {
+            Class::Floor | Class::Switched if up => GROUND,
+            Class::Water if up => WATER,
+            Class::Switched => SKIP,
+            _ => NULL,
+        };
+        let mut bits = 0;
+        // The probe's filter in the client: material bit 2 clear, attribute kinds 1 and 16.
+        if area != SKIP && material & 2 == 0 && matches!(f.kind, 1 | 16) {
+            bits |= PROBED;
+        }
+        // The client's invisible walls block only from the side they face.
+        if f.suffix == "a" && area == NULL {
+            bits |= ONE_WAY;
+        }
+        out.areas.push(area);
+        out.bits.push(bits);
+    }
+    out
 }
 
-// The walkable surface as triangles. Each corner carries the area of the triangles it belongs to.
+// The walkable surface. Each polygon is a run of triangles over a run of corners.
 #[derive(Default)]
 pub struct Navmesh {
     pub positions: Vec<[f32; 3]>,
-    pub areas: Vec<u8>,
     pub indices: Vec<u32>,
+    pub polys: Vec<Poly>,
+    pub corners: Vec<[f32; 3]>,
+    // One-way links off ledges: where a walker steps off and where it lands.
+    pub drops: Vec<[[f32; 3]; 2]>,
     // Tiles Recast could not finish; the rest of the mesh is still good.
     pub failed: usize,
+    // Points known to be reached, and how many of them are on the mesh.
+    pub seeds: usize,
+    pub seeds_on: usize,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Poly {
+    pub area: u8,
+    pub flags: u8,
+    pub first_corner: u32,
+    pub corners: u32,
+    pub first_triangle: u32,
+    pub triangles: u32,
 }
 
 struct Grid {
@@ -291,23 +373,56 @@ impl Grid {
     }
 }
 
-// What one tile adds to the mesh.
+// What one tile adds to the mesh, numbered within the tile until the tiles are joined.
 struct Piece {
     positions: Vec<[f32; 3]>,
-    areas: Vec<u8>,
     indices: Vec<u32>,
+    polys: Vec<Poly>,
+    corners: Vec<[f32; 3]>,
+    // For each corner, what lies past the edge from it to the next: Recast's neighbour code.
+    sides: Vec<u16>,
 }
 
-// Builds the tiles on every core. Stops with `None` once the job is cancelled.
+// The zone's collision with what the build knows of each triangle.
+struct Collision<'a> {
+    positions: &'a [[f32; 3]],
+    indices: &'a [u32],
+    surfaces: &'a Surfaces,
+}
+
+impl Collision<'_> {
+    fn triangle(&self, t: u32) -> Triangle {
+        [0, 1, 2].map(|k| self.positions[self.indices[t as usize * 3 + k] as usize])
+    }
+
+    fn area(&self, t: u32) -> u8 {
+        self.surfaces.areas[t as usize]
+    }
+
+    fn has(&self, t: u32, bit: u8) -> bool {
+        self.surfaces.bits[t as usize] & bit != 0
+    }
+}
+
+// Builds the tiles on every core, then joins them. Stops with `None` once the job is cancelled.
 pub fn build(
     positions: &[[f32; 3]],
     indices: &[u32],
-    areas: &[u8],
+    surfaces: &Surfaces,
+    seeds: &[[f32; 3]],
     job: &Job,
 ) -> Result<Option<Navmesh>, String> {
-    if areas.len() * 3 != indices.len() || indices.iter().any(|&k| k as usize >= positions.len()) {
+    if surfaces.areas.len() * 3 != indices.len()
+        || surfaces.bits.len() != surfaces.areas.len()
+        || indices.iter().any(|&k| k as usize >= positions.len())
+    {
         return Err("the collision and its surfaces don't line up".to_owned());
     }
+    let collision = Collision {
+        positions,
+        indices,
+        surfaces,
+    };
     let grid = Grid::new(positions)?;
     let bins = grid.bins(positions, indices);
     let total = bins.len();
@@ -324,7 +439,7 @@ pub fn build(
                     break;
                 }
                 let place = (at % grid.across, at / grid.across);
-                match tile(positions, indices, areas, &grid, place, &bins[at]) {
+                match tile(&collision, &grid, place, &bins[at]) {
                     Ok(Some(piece)) => {
                         if let Ok(mut all) = pieces.lock() {
                             all.push((at, piece));
@@ -348,33 +463,28 @@ pub fn build(
     let mut pieces = pieces.into_inner().map_err(|_| "a navmesh tile failed")?;
     // Threads finish tiles in any order; sorting keeps the mesh the same from one build to the next.
     pieces.sort_by_key(|(at, _)| *at);
-    let mut mesh = Navmesh {
-        failed: failed.into_inner(),
-        ..Navmesh::default()
-    };
-    for (_, piece) in pieces {
-        let base = mesh.positions.len() as u32;
-        mesh.positions.extend(piece.positions);
-        mesh.areas.extend(piece.areas);
-        mesh.indices.extend(piece.indices.iter().map(|k| base + k));
-    }
-    Ok(Some(mesh))
+    let joined = join::join(pieces, &grid, &collision, &bins, seeds, job);
+    Ok(joined.map(|mut mesh| {
+        mesh.failed = failed.into_inner();
+        mesh
+    }))
 }
 
 fn tile(
-    positions: &[[f32; 3]],
-    indices: &[u32],
-    areas: &[u8],
+    c: &Collision,
     grid: &Grid,
     (tx, tz): (usize, usize),
     bin: &[u32],
 ) -> Result<Option<Piece>, String> {
-    if !bin.iter().any(|&t| areas[t as usize] != NULL) {
+    if !bin.iter().any(|&t| !matches!(c.area(t), NULL | SKIP)) {
         return Ok(None);
     }
-    let corners = |t: u32| [0, 1, 2].map(|k| positions[indices[t as usize * 3 + k] as usize]);
     let (mut ymin, mut ymax) = (f32::INFINITY, f32::NEG_INFINITY);
-    for p in bin.iter().flat_map(|&t| corners(t)) {
+    for p in bin
+        .iter()
+        .filter(|&&t| c.area(t) != SKIP)
+        .flat_map(|&t| c.triangle(t))
+    {
         ymin = ymin.min(p[1]);
         ymax = ymax.max(p[1]);
     }
@@ -406,13 +516,12 @@ fn tile(
     .build()
     .map_err(|e| text(&e))?;
     for &t in bin {
-        let [a, b, c] = corners(t);
-        hf.rasterize_triangle(
-            [a.into(), b.into(), c.into()],
-            AreaType(areas[t as usize]),
-            CLIMB,
-        )
-        .map_err(|e| text(&e))?;
+        if c.area(t) == SKIP {
+            continue;
+        }
+        let [a, b, d] = c.triangle(t);
+        hf.rasterize_triangle([a.into(), b.into(), d.into()], AreaType(c.area(t)), CLIMB)
+            .map_err(|e| text(&e))?;
     }
     hf.filter_low_hanging_walkable_obstacles(CLIMB);
     let steep = ((2.0 * CELL * MAX_SLOPE.to_radians().tan()) / CELL_HEIGHT).ceil() as u16;
@@ -435,37 +544,131 @@ fn tile(
     }
     let detail =
         DetailNavmesh::new(&polygons, &chf, SAMPLE_DISTANCE, SAMPLE_ERROR).map_err(|e| text(&e))?;
+    let probed: Vec<u32> = bin.iter().copied().filter(|&t| c.has(t, PROBED)).collect();
+    let probe = TriGrid::new(
+        [aabb.min.x, aabb.min.z],
+        [aabb.max.x, aabb.max.z],
+        &probed,
+        |t| c.triangle(t),
+    );
+    piece(c, &probe, &polygons, &detail).map(Some)
+}
+
+// The tile's polygons in world space, with their detail triangles and where monsters keep off.
+fn piece(
+    c: &Collision,
+    probe: &TriGrid,
+    polygons: &PolygonNavmesh,
+    detail: &DetailNavmesh,
+) -> Result<Piece, String> {
     let mut piece = Piece {
         positions: Vec::new(),
-        areas: Vec::new(),
         indices: Vec::new(),
+        polys: Vec::new(),
+        corners: Vec::new(),
+        sides: Vec::new(),
     };
-    for (mesh, area) in detail.meshes.iter().zip(&polygons.areas) {
+    let nvp = usize::from(polygons.max_vertices_per_polygon);
+    let origin = polygons.aabb.min;
+    let world = |x: u16, y: u16, z: u16| {
+        [
+            origin.x + f32::from(x) * polygons.cell_size,
+            origin.y + f32::from(y) * polygons.cell_height,
+            origin.z + f32::from(z) * polygons.cell_size,
+        ]
+    };
+    for (i, (mesh, area)) in detail.meshes.iter().zip(&polygons.areas).enumerate() {
+        let first_corner = piece.corners.len() as u32;
+        let corners = polygons
+            .polygons
+            .get(i * nvp..(i + 1) * nvp)
+            .zip(polygons.polygon_neighbors.get(i * nvp..(i + 1) * nvp))
+            .ok_or("a polygon ran past the mesh")?;
+        for (&v, &side) in corners
+            .0
+            .iter()
+            .zip(corners.1)
+            .take_while(|(&v, _)| v != PolygonNavmesh::NO_INDEX)
+        {
+            let p = polygons
+                .vertices
+                .get(usize::from(v))
+                .ok_or("a polygon names a corner the mesh doesn't have")?;
+            piece.corners.push(world(p.x, p.y, p.z));
+            piece.sides.push(side);
+        }
         let base = piece.positions.len() as u32;
         let first = mesh.base_vertex_index as usize;
-        let corners = detail
+        let points = detail
             .vertices
             .get(first..first + mesh.vertex_count as usize)
             .ok_or("a detail mesh ran past its corners")?;
         piece
             .positions
-            .extend(corners.iter().map(|v| [v.x, v.y, v.z]));
-        piece
-            .areas
-            .extend(std::iter::repeat_n(area.0, corners.len()));
+            .extend(points.iter().map(|v| [v.x, v.y, v.z]));
+        let first_triangle = (piece.indices.len() / 3) as u32;
         let first = mesh.base_triangle_index as usize;
         let triangles = detail
             .triangles
             .get(first..first + mesh.triangle_count as usize)
             .ok_or("a detail mesh ran past its triangles")?;
         for t in triangles {
-            if t.iter().any(|&k| usize::from(k) >= corners.len()) {
+            if t.iter().any(|&k| usize::from(k) >= points.len()) {
                 return Err("a detail triangle names a corner it doesn't have".to_owned());
             }
             piece.indices.extend(t.map(|k| base + u32::from(k)));
         }
+        let centres = piece.indices[first_triangle as usize * 3..]
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .map(|t| {
+                let [a, b, d] = t.map(|k| piece.positions[k as usize]);
+                [0, 1, 2].map(|i| (a[i] + b[i] + d[i]) / 3.0)
+            });
+        let flags = if matches!(area.0, GROUND | WATER) && avoided(probe, c, centres) {
+            AVOIDED
+        } else {
+            0
+        };
+        piece.polys.push(Poly {
+            area: area.0,
+            flags,
+            first_corner,
+            corners: piece.corners.len() as u32 - first_corner,
+            first_triangle,
+            triangles: triangles.len() as u32,
+        });
     }
-    Ok(Some(piece))
+    Ok(piece)
+}
+
+// Whether the client's ground probe misplaces a monster on this polygon, tried at its triangles'
+// middles (its corners sit on the eroded edge and prove nothing). One ray that lands above the
+// mesh, on a cave roof or a rock, is enough; one that lands far below or on nothing counts only
+// when most do.
+fn avoided(probe: &TriGrid, c: &Collision, samples: impl Iterator<Item = [f32; 3]>) -> bool {
+    let (mut n, mut off) = (0usize, 0usize);
+    for [x, y, z] in samples {
+        n += 1;
+        let (top, bottom) = (y + PROBE_UP, y - PROBE_DOWN);
+        let hit = probe
+            .near(
+                x - PROBE_SLACK,
+                x + PROBE_SLACK,
+                z - PROBE_SLACK,
+                z + PROBE_SLACK,
+            )
+            .filter_map(|t| height_at(&c.triangle(t), x, z, PROBE_SLACK))
+            .filter(|&h| h <= top && h > bottom)
+            .reduce(f32::max);
+        match hit {
+            Some(h) if h > y + PROBE_ABOVE => return true,
+            Some(h) if h >= y - PROBE_BELOW => {}
+            _ => off += 1,
+        }
+    }
+    n > 0 && off * 2 >= n
 }
 
 // Recast's ledge filter as navgen changes it. Recast drops a span whose walkable neighbours differ
@@ -537,6 +740,7 @@ mod tests {
             object: object.to_owned(),
             kind,
             file: 0x29d9_0003,
+            switched: false,
         }
     }
 
@@ -565,21 +769,35 @@ mod tests {
         assert_eq!(Facts::of(&group("rock_x2", 1)).suffix, "other");
         assert_eq!(Facts::of(&group("rock", 1)).suffix, "");
         assert_eq!(Facts::of(&group("rock_h", 16)).name, "rock_h_k16_29D90003");
+        let door = Group {
+            switched: true,
+            ..group("s0f0_river_w01", 1)
+        };
+        assert_eq!(
+            Facts::of(&door).class(0),
+            Class::Switched,
+            "before any rule"
+        );
     }
 
-    // A square of floor `size` metres wide at height `y`, as two triangles.
-    fn square(soup: &mut Soup, size: f32, y: f32, group: u32) {
+    // A square of floor `size` metres wide at height `y` with its corner at (x, z), as two
+    // triangles facing up.
+    fn slab(soup: &mut Soup, (x, z): (f32, f32), size: f32, y: f32, group: u32) {
         let base = soup.positions.len() as u32;
         soup.positions.extend([
-            [0.0, y, 0.0],
-            [size, y, 0.0],
-            [size, y, size],
-            [0.0, y, size],
+            [x, y, z],
+            [x + size, y, z],
+            [x + size, y, z + size],
+            [x, y, z + size],
         ]);
         soup.indices
             .extend([base, base + 2, base + 1, base, base + 3, base + 2]);
         soup.triangle_groups.extend([group, group]);
         soup.materials.extend([0, 0]);
+    }
+
+    fn square(soup: &mut Soup, size: f32, y: f32, group: u32) {
+        slab(soup, (0.0, 0.0), size, y, group);
     }
 
     fn plain(objects: &[&str]) -> Soup {
@@ -601,21 +819,64 @@ mod tests {
         square(&mut soup, 10.0, 1.0, 1);
         soup.materials[3] = 1;
         soup.materials[4] = 1;
-        assert_eq!(areas(&soup), [GROUND, GROUND, NULL, NULL, NULL]);
+        let s = surfaces(&soup);
+        assert_eq!(s.areas, [GROUND, GROUND, NULL, NULL, NULL]);
+        assert_eq!(
+            s.bits,
+            [PROBED, PROBED, PROBED, PROBED | ONE_WAY, PROBED | ONE_WAY]
+        );
+    }
+
+    #[test]
+    fn what_switches_stands_open_and_the_probe_sees_only_its_kinds() {
+        let mut soup = plain(&["lift_h", "door_h", "rock_h", "box_h"]);
+        soup.groups[0].switched = true;
+        soup.groups[1].switched = true;
+        soup.groups[2].kind = 16;
+        soup.groups[3].kind = 2;
+        for g in 0..4 {
+            square(&mut soup, 10.0, 0.0, g);
+        }
+        // The door stands upright.
+        soup.positions[4..8].copy_from_slice(&[
+            [0.0, 0.0, 0.0],
+            [10.0, 0.0, 0.0],
+            [10.0, 10.0, 0.0],
+            [0.0, 10.0, 0.0],
+        ]);
+        soup.materials[7] = 2;
+        let s = surfaces(&soup);
+        assert_eq!(s.areas[..4], [GROUND, GROUND, SKIP, SKIP]);
+        assert_eq!(s.bits, [1, 1, 0, 0, 1, 1, 0, 0]);
+    }
+
+    fn built_with(soup: &Soup, seeds: &[[f32; 3]]) -> Navmesh {
+        build(
+            &soup.positions,
+            &soup.indices,
+            &surfaces(soup),
+            seeds,
+            &Job::new(|_| {}),
+        )
+        .unwrap()
+        .unwrap()
     }
 
     fn built(soup: &Soup) -> Navmesh {
-        let areas = areas(soup);
-        build(&soup.positions, &soup.indices, &areas, &Job::new(|_| {}))
-            .unwrap()
-            .unwrap()
+        built_with(soup, &[])
     }
 
-    fn walk_area(mesh: &Navmesh) -> f32 {
-        mesh.indices
-            .as_chunks::<3>()
-            .0
+    fn walk_area(mesh: &Navmesh, keep: impl Fn(&Poly) -> bool) -> f32 {
+        mesh.polys
             .iter()
+            .filter(|p| keep(p))
+            .flat_map(|p| {
+                let first = p.first_triangle as usize * 3;
+                mesh.indices[first..first + p.triangles as usize * 3]
+                    .as_chunks::<3>()
+                    .0
+                    .iter()
+            })
             .map(|t| {
                 let [a, b, c] = t.map(|k| mesh.positions[k as usize]);
                 let (u, v) = ([b[0] - a[0], b[2] - a[2]], [c[0] - a[0], c[2] - a[2]]);
@@ -624,16 +885,21 @@ mod tests {
             .sum()
     }
 
+    fn all(_: &Poly) -> bool {
+        true
+    }
+
     #[test]
     fn a_floor_is_walked_on_but_not_right_up_to_its_edge() {
         let mut soup = plain(&["floor_h"]);
         square(&mut soup, 30.0, 5.0, 0);
         let mesh = built(&soup);
         assert_eq!(mesh.failed, 0);
-        assert!(mesh.areas.iter().all(|&a| a == GROUND));
+        assert!(mesh.polys.iter().all(|p| p.area == GROUND && p.flags == 0));
         assert!(mesh.positions.iter().all(|p| (p[1] - 5.0).abs() < 0.3));
+        assert!(mesh.corners.iter().all(|p| (p[1] - 5.0).abs() < 0.3));
         // Kept half a metre or so in from every edge.
-        let area = walk_area(&mesh);
+        let area = walk_area(&mesh, all);
         assert!(area > 28.0 * 28.0 && area < 29.6 * 29.6, "{area}");
     }
 
@@ -641,7 +907,7 @@ mod tests {
     fn water_is_its_own_area_and_nothing_is_built_without_floor() {
         let mut soup = plain(&["pond_w"]);
         square(&mut soup, 20.0, 0.0, 0);
-        assert!(built(&soup).areas.iter().all(|&a| a == WATER));
+        assert!(built(&soup).polys.iter().all(|p| p.area == WATER));
         let mut walls = plain(&["cliff_a"]);
         square(&mut walls, 20.0, 0.0, 0);
         walls.materials = vec![1, 1];
@@ -652,7 +918,7 @@ mod tests {
     fn a_low_ceiling_leaves_a_hole() {
         let mut soup = plain(&["floor_h", "roof_h"]);
         square(&mut soup, 30.0, 0.0, 0);
-        let open = walk_area(&built(&soup));
+        let open = walk_area(&built(&soup), all);
         // A 10 m slab 1 m up, too low to stand under, facing down so it isn't walked on.
         soup.positions.extend([
             [10.0, 1.0, 10.0],
@@ -663,7 +929,7 @@ mod tests {
         soup.indices.extend([4, 5, 6, 4, 6, 7]);
         soup.triangle_groups.extend([1, 1]);
         soup.materials.extend([0, 0]);
-        let covered = walk_area(&built(&soup));
+        let covered = walk_area(&built(&soup), all);
         assert!(open - covered > 100.0, "{open} {covered}");
     }
 
@@ -681,14 +947,85 @@ mod tests {
         soup.indices.extend([0, 2, 1, 0, 3, 2]);
         soup.triangle_groups.extend([0, 0]);
         soup.materials.extend([0, 0]);
-        assert!(walk_area(&built(&soup)) > 200.0);
+        assert!(walk_area(&built(&soup), all) > 200.0);
     }
 
     #[test]
     fn broken_input_is_refused() {
         let job = Job::new(|_| {});
-        assert!(build(&[[0.0; 3]], &[0, 0, 1], &[GROUND], &job).is_err());
-        assert!(build(&[[0.0; 3]], &[0, 0, 0], &[], &job).is_err());
+        let one = Surfaces {
+            areas: vec![GROUND],
+            bits: vec![0],
+        };
+        assert!(build(&[[0.0; 3]], &[0, 0, 1], &one, &[], &job).is_err());
+        assert!(build(&[[0.0; 3]], &[0, 0, 0], &Surfaces::default(), &[], &job).is_err());
+    }
+
+    fn pruned(p: &Poly) -> bool {
+        p.flags & PRUNED != 0
+    }
+
+    #[test]
+    fn tiles_join_so_one_seed_reaches_a_whole_floor() {
+        let mut soup = plain(&["floor_h"]);
+        // Wider than three tiles.
+        square(&mut soup, 70.0, 0.0, 0);
+        let mesh = built_with(&soup, &[[5.0, 0.2, 5.0]]);
+        let tiles = mesh.polys.len();
+        assert!(tiles > 9, "{tiles} polygons");
+        assert_eq!((mesh.seeds, mesh.seeds_on), (1, 1));
+        assert!(!mesh.polys.iter().any(pruned));
+    }
+
+    #[test]
+    fn what_no_seed_reaches_is_pruned() {
+        let mut soup = plain(&["floor_h"]);
+        slab(&mut soup, (0.0, 0.0), 20.0, 0.0, 0);
+        slab(&mut soup, (40.0, 0.0), 20.0, 0.0, 0);
+        let mesh = built_with(&soup, &[[10.0, 0.1, 10.0]]);
+        assert!(walk_area(&mesh, pruned) > 300.0);
+        assert!(walk_area(&mesh, |p| !pruned(p)) > 300.0);
+        // A seed with no height lands on the floor under it.
+        let mesh = built_with(&soup, &[[50.0, 0.0, 10.0]]);
+        assert_eq!(mesh.seeds_on, 1);
+        assert!(mesh
+            .polys
+            .iter()
+            .filter(|p| !pruned(p))
+            .all(|p| { mesh.corners[p.first_corner as usize][0] > 30.0 }));
+        // A seed well off the mesh counts for nothing, and with nothing seeded nothing is pruned.
+        let mesh = built_with(&soup, &[[10.0, 9.0, 10.0]]);
+        assert_eq!(mesh.seeds_on, 0);
+        assert!(!mesh.polys.iter().any(pruned));
+    }
+
+    #[test]
+    fn ledges_drop_one_way() {
+        let mut soup = plain(&["floor_h"]);
+        slab(&mut soup, (0.0, 0.0), 60.0, 0.0, 0);
+        slab(&mut soup, (20.0, 20.0), 20.0, 5.0, 0);
+        let low = [5.0, 0.1, 5.0];
+        let high = [30.0, 5.1, 30.0];
+        let mesh = built_with(&soup, &[low, high]);
+        assert!(!mesh.drops.is_empty());
+        assert!(mesh
+            .drops
+            .iter()
+            .all(|[from, to]| from[1] > 4.5 && to[1] < 0.5));
+        assert!(!mesh.polys.iter().any(pruned));
+        // Nothing climbs back up.
+        let mesh = built_with(&soup, &[low]);
+        assert!(walk_area(&mesh, pruned) > 300.0);
+    }
+
+    #[test]
+    fn ground_the_clients_probe_misses_is_avoided() {
+        let mut soup = plain(&["floor_h"]);
+        square(&mut soup, 30.0, 0.0, 0);
+        soup.groups[0].kind = 2;
+        let mesh = built(&soup);
+        assert!(!mesh.polys.is_empty());
+        assert!(mesh.polys.iter().all(|p| p.flags & AVOIDED != 0));
     }
 
     // Builds one real zone's navmesh and says how long it took. Runs only where both are set:
@@ -714,19 +1051,45 @@ mod tests {
         let layouts: Vec<u32> = zone.layouts.iter().map(|l| l.rid).collect();
         let soup = crate::zone::collision(game, &layouts, &job).unwrap();
         let started = std::time::Instant::now();
-        let areas = areas(&soup);
+        let s = surfaces(&soup);
         let sorted = started.elapsed();
-        let mesh = build(&soup.positions, &soup.indices, &areas, &job)
+        let seeds = catalog.zone_seeds(zone.id);
+        let mesh = build(&soup.positions, &soup.indices, &s, &seeds, &job)
             .unwrap()
             .unwrap();
+        let count = |f: u8| mesh.polys.iter().filter(|p| p.flags & f != 0).count();
+        let kept_avoided = |area: u8| {
+            mesh.polys
+                .iter()
+                .filter(|p| p.area == area && p.flags == AVOIDED)
+                .count()
+        };
         println!(
-            "{name}: {} collision triangles in {} groups, {} walkable, sorted in {sorted:?}; \
-             navmesh of {} triangles, {} tiles failed, in {:?}",
-            areas.len(),
+            "{name}: {} collision triangles in {} groups ({} switched), {} walkable, {} left \
+             open, sorted in {sorted:?}; navmesh of {} polygons and {} triangles, {} tiles \
+             failed, {} drops, {} pruned, {} avoided ({} reached ground, {} reached water), \
+             {} of {} seeds on it, in {:?}",
+            s.areas.len(),
             soup.groups.len(),
-            areas.iter().filter(|&&a| a != NULL).count(),
+            soup.groups.iter().filter(|g| g.switched).count(),
+            s.areas
+                .iter()
+                .filter(|&&a| a == GROUND || a == WATER)
+                .count(),
+            s.areas
+                .iter()
+                .map(|&a| usize::from(a == SKIP))
+                .sum::<usize>(),
+            mesh.polys.len(),
             mesh.indices.len() / 3,
             mesh.failed,
+            mesh.drops.len(),
+            count(PRUNED),
+            count(AVOIDED),
+            kept_avoided(GROUND),
+            kept_avoided(WATER),
+            mesh.seeds_on,
+            mesh.seeds,
             started.elapsed()
         );
         assert!(!mesh.indices.is_empty());

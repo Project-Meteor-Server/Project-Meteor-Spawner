@@ -65,6 +65,7 @@ pub struct Group {
     pub object: String,
     pub kind: u32,
     pub file: u32,
+    pub switched: bool,
 }
 
 // A zone's collision in world space, one triangle soup.

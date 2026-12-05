@@ -51,7 +51,8 @@ the zone, lets you outline spawn regions on the ground, and writes the region fi
 
 It began as the spawn region editor in the ffxiv-pc workspace's `viewer`. It draws the zone from the game
 folder with the game's own materials, and falls back to the collision mesh when it can't. It builds the
-walkable navmesh from the collision as the server's navgen tools do, on `rerecast`. Monster models, fitting
+walkable navmesh from the collision as the server's navgen tools do, on `rerecast`: tiles joined, drops off
+ledges, the ground monsters keep off, and what no spawn point reaches pruned. Monster models, fitting
 regions to the navmesh and the zone map from that editor are not in this app yet. Regions are laid on the collision
 mesh, which the drawn ground follows only roughly.
 
@@ -75,12 +76,16 @@ src/
     panels.rs   Header, region and class lists, region properties, status bar
     dialogs.rs  Settings page and the confirm dialog
   settings.rs   The four folders: saved settings, SPAWNER_* environment variables, workspace defaults
-  data.rs       Zone and actor class catalog and legacy spawn points, built from Meteor's SQL files and
-                kept in the cache folder
+  data.rs       Zone and actor class catalog, legacy spawn points and the navmesh's seeds, built from
+                Meteor's SQL files and kept in the cache folder
   sql.rs        Replays MySQL dumps and seeds into tables in memory
   regions.rs    Region files: read, edit, write
   job.rs        A load's steps and progress, and stopping it when another load starts
-  navmesh.rs    Sorts collision into floor, wall and water and builds the navmesh, as navgen does
+  navmesh.rs    Sorts collision into floor, wall and water and builds the navmesh's tiles, as navgen does
+  navmesh/
+    join.rs     Joins the tiles, adds drops off ledges and prunes what no seed reaches
+    grid.rs     Collision binned for the probe and drop tests
+    cache.rs    Built navmeshes kept per zone in the cache folder
   ground.rs     Collision triangles in a grid: ray picks and ground height
   drape.rs      Lays a region's fill and outline onto the collision triangles
   camera.rs     Fly camera
@@ -132,7 +137,7 @@ running.
 ### Files and folders
 
 - Read only inside the folders set in Settings. Write only region files, and only inside the Regions folder,
-  and the catalog cache, and only inside the app's folder in the system cache folder.
+  and the catalog and navmesh caches, and only inside the app's folder in the system cache folder.
 - Never write to the game folder.
 - Treat every file as untrusted input, the game's included. Check sizes and offsets before using them.
 - Region files are shared with Meteor. Do not rename fields or change their shape without agreement in an

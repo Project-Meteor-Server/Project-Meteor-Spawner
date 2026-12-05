@@ -147,33 +147,55 @@ enum Msg {
     Navmesh(u64, Result<Walkable, String>),
 }
 
-// The navmesh as it is drawn, and how many of its tiles could not be built.
+// The navmesh as it is drawn: what can be reached, with water and the ground monsters avoid
+// told apart. Also how much of it went wrong.
 struct Walkable {
     vertices: Vec<NavVertex>,
     indices: Vec<u32>,
     failed: usize,
+    seeds: usize,
+    seeds_on: usize,
 }
 
 impl Walkable {
-    fn new(mesh: crate::navmesh::Navmesh) -> Walkable {
+    fn new(mesh: &crate::navmesh::Navmesh) -> Walkable {
+        use crate::navmesh::{AVOIDED, PRUNED, WATER};
         let color = |c: egui::Color32, alpha: f32| [c.r(), c.g(), c.b(), (alpha * 255.0) as u8];
-        let (ground, water) = (color(theme::ACCENT, 0.22), color(theme::LINK, 0.3));
+        let (ground, water, avoided) = (
+            color(theme::ACCENT, 0.22),
+            color(theme::LINK, 0.3),
+            color(theme::DANGER, 0.3),
+        );
+        let mut vertices = Vec::new();
+        let mut indices = Vec::new();
+        let mut seen: HashMap<u32, u32> = HashMap::new();
+        for p in mesh.polys.iter().filter(|p| p.flags & PRUNED == 0) {
+            let color = if p.flags & AVOIDED != 0 {
+                avoided
+            } else if p.area == WATER {
+                water
+            } else {
+                ground
+            };
+            seen.clear();
+            let first = p.first_triangle as usize * 3;
+            for &k in &mesh.indices[first..first + p.triangles as usize * 3] {
+                let at = *seen.entry(k).or_insert_with(|| {
+                    vertices.push(NavVertex {
+                        pos: mesh.positions[k as usize],
+                        color,
+                    });
+                    vertices.len() as u32 - 1
+                });
+                indices.push(at);
+            }
+        }
         Walkable {
-            vertices: mesh
-                .positions
-                .iter()
-                .zip(&mesh.areas)
-                .map(|(&pos, &area)| NavVertex {
-                    pos,
-                    color: if area == crate::navmesh::WATER {
-                        water
-                    } else {
-                        ground
-                    },
-                })
-                .collect(),
-            indices: mesh.indices,
+            vertices,
+            indices,
             failed: mesh.failed,
+            seeds: mesh.seeds,
+            seeds_on: mesh.seeds_on,
         }
     }
 }
@@ -445,6 +467,7 @@ impl App {
             .then(|| Path::new(&self.settings.regions_dir).join(zone.region_file()));
         let (tx, ctx) = (self.tx.clone(), ctx.clone());
         let game = std::path::PathBuf::from(&self.settings.game_dir);
+        let seeds = self.catalog.zone_seeds(zone.id);
         let (kit, device, queue) = (
             self.kit.clone(),
             self.rs.device.clone(),
@@ -457,10 +480,10 @@ impl App {
             };
             job.step(Step::Collision);
             let layouts: Vec<u32> = zone.layouts.iter().map(|l| l.rid).collect();
-            let mut areas = Vec::new();
+            let mut surfaces = crate::navmesh::Surfaces::default();
             let result = (|| {
                 let soup = crate::zone::collision(&game, &layouts, &job)?;
-                areas = crate::navmesh::areas(&soup);
+                surfaces = crate::navmesh::surfaces(&soup);
                 let doc = match regions.filter(|file| file.exists()) {
                     Some(file) => Doc::parse(&read_capped(&file, MAX_REGION_BYTES)?)
                         .map_err(|e| format!("{}: {e}", zone.region_file()))?,
@@ -481,8 +504,16 @@ impl App {
             }
             send(Msg::Drawn(id, drawn));
             job.step(Step::Navmesh);
-            match crate::navmesh::build(&ground.positions, &ground.indices, &areas, &job) {
-                Ok(Some(mesh)) => send(Msg::Navmesh(id, Ok(Walkable::new(mesh)))),
+            let built = crate::navmesh::load_or_build(
+                zone.id,
+                &ground.positions,
+                &ground.indices,
+                &surfaces,
+                &seeds,
+                &job,
+            );
+            match built {
+                Ok(Some(mesh)) => send(Msg::Navmesh(id, Ok(Walkable::new(&mesh)))),
                 Ok(None) => {}
                 Err(e) => send(Msg::Navmesh(id, Err(e))),
             }
@@ -579,6 +610,14 @@ impl App {
                         self.status,
                         ". {} navmesh tiles could not be built",
                         w.failed
+                    );
+                }
+                if w.seeds_on < w.seeds {
+                    let _ = write!(
+                        self.status,
+                        ". {} of {} spawn, npc and crossing points are off the navmesh",
+                        w.seeds - w.seeds_on,
+                        w.seeds
                     );
                 }
                 self.navmesh = w.indices.len() / 3;
