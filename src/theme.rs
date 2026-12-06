@@ -6,6 +6,8 @@ use egui::{
     TextStyle, Ui, Vec2,
 };
 
+pub mod number;
+
 pub const SURFACE_1: Color32 = Color32::from_rgb(0x08, 0x09, 0x0c);
 pub const SURFACE_2: Color32 = Color32::from_rgb(0x0b, 0x0c, 0x10);
 pub const SURFACE_3: Color32 = Color32::from_rgb(0x12, 0x16, 0x1c);

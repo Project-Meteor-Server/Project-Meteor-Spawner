@@ -90,6 +90,8 @@ src/
   drape.rs      Lays a region's fill and outline onto the collision triangles
   camera.rs     Fly camera
   theme.rs      Hairline colors, fonts, icons and shared widgets
+  theme/
+    number.rs   The number field: drag to change it, click to type
   gfx.rs        wgpu drawing inside the egui pass
   scene.wgsl    Shader for the collision mesh, the navmesh and the region overlay
   sky.wgsl      Shader for the sky behind a zone

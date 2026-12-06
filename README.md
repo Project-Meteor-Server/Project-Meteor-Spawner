@@ -120,6 +120,9 @@ Double-click a region in the list to select it and fly to it.
 The panel on the right holds the selected region's name, levels, how many monsters it keeps up, and its
 notorious monster lottery.
 
+Drag a number in that panel sideways to change it. `Shift` makes the drag finer and `Ctrl` goes by 5. Click a
+number to type one: `Enter` keeps it, `Esc` puts the old value back, and `Up` and `Down` step it.
+
 ### Save and undo
 
 | Keys                              | To                          |

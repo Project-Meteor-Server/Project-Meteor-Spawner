@@ -4,6 +4,7 @@ use super::{App, LeftTab, Scope, Tool, MOD};
 use crate::data::{ActorClass, Zone};
 use crate::regions::{polygon_area, Nm, Num, Region};
 use crate::theme::motion;
+use crate::theme::number::Bounds;
 use crate::theme::{self, icon};
 use egui::{
     Align, Color32, CornerRadius, FontId, Layout, Margin, Rect, RichText, Sense, Stroke,
@@ -807,11 +808,22 @@ fn section(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
     theme::hairline(ui);
 }
 
+const FIELD_H: f32 = 28.0;
+// An NM's chance, in percent to one decimal place.
+const PERCENT: Bounds = Bounds {
+    min: 0.0,
+    max: 100.0,
+    decimals: 1,
+};
+
 fn number(ui: &mut Ui, text: &str, value: &mut u32, lo: u32, hi: u32) {
     ui.vertical(|ui| {
         theme::label(ui, text);
-        let field = egui::DragValue::new(value).range(lo..=hi).speed(0.2);
-        ui.add_sized([ui.available_width(), 28.0], field);
+        let mut number = f64::from(*value);
+        let size = Vec2::new(ui.available_width(), FIELD_H);
+        if theme::number::field(ui, &mut number, Bounds::whole(lo, hi), size) {
+            *value = number.round() as u32;
+        }
     });
 }
 
@@ -902,11 +914,8 @@ fn nm_card(ui: &mut Ui, n: &mut Nm) -> bool {
             cols[0].vertical(|ui| {
                 theme::label(ui, "Chance %");
                 let mut percent = (n.chance.0 * 1000.0).round() / 10.0;
-                let field = egui::DragValue::new(&mut percent)
-                    .range(0.0..=100.0)
-                    .speed(0.1)
-                    .max_decimals(1);
-                if ui.add_sized([ui.available_width(), 28.0], field).changed() {
+                let size = Vec2::new(ui.available_width(), FIELD_H);
+                if theme::number::field(ui, &mut percent, PERCENT, size) {
                     n.chance = Num((percent * 10.0).round() / 1000.0);
                 }
             });
