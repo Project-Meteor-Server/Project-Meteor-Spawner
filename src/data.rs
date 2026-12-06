@@ -779,7 +779,7 @@ mod tests {
         assert_eq!(seeds.len(), 5);
         assert_eq!(seeds.split_off(3), [[10.0, 20.0, 30.0], [5.0, 0.0, 10.0]]);
         assert_eq!(c.zone_seeds(129), [[105.0, 0.0, 210.0]]);
-        assert!(c.zone_seeds(1).is_empty());
+        assert_eq!(c.zone_seeds(1), [] as [[f32; 3]; 0]);
     }
 
     #[test]

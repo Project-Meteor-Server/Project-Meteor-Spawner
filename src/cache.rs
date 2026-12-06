@@ -402,7 +402,7 @@ pub mod tests {
         assert_eq!(r.u32(), None);
         assert_eq!(r.bytes(3), None);
         assert_eq!(r.bytes(2), Some(&[9, 9][..]));
-        assert!(r.0.is_empty());
+        assert_eq!(r.0, [] as [u8; 0]);
         // A count far past what is left asks for no memory.
         let mut r = Reader(&[0; 8]);
         assert!(r.list(u32::MAX, 4, Reader::u32).is_none());

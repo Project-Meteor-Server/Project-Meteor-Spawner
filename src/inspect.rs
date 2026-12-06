@@ -317,7 +317,7 @@ mod tests {
             toned(&region, Tone::Strong),
             ["6 Fat Dodo", "26 to 33", "5 min"]
         );
-        assert!(toned(&region, Tone::Danger).is_empty());
+        assert_eq!(toned(&region, Tone::Danger), [] as [String; 0]);
     }
 
     #[test]

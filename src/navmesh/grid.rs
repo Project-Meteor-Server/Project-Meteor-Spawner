@@ -198,7 +198,7 @@ mod tests {
         let grid = TriGrid::new([0.0, 0.0], [8.0, 8.0], &[0, 1], |t| tris[t as usize]);
         let at = |x: f32, z: f32| grid.near(x, x, z, z).collect::<Vec<_>>();
         assert_eq!(at(1.5, 1.5), [0]);
-        assert!(at(6.0, 6.0).is_empty());
+        assert_eq!(at(6.0, 6.0), [] as [u32; 0]);
         assert!(at(10.5, 10.5).is_empty(), "outside the grid");
     }
 }
