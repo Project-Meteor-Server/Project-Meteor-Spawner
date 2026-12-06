@@ -22,8 +22,13 @@ mod zonegfx;
 
 use eframe::egui_wgpu::{wgpu, WgpuSetup};
 
+// The icon the system shows for the app, drawn in docs/images/app-icon.svg.
+fn app_icon() -> Option<egui::IconData> {
+    eframe::icon_data::from_png_bytes(include_bytes!("../assets/app-icon.png")).ok()
+}
+
 fn main() -> eframe::Result {
-    let viewport = egui::ViewportBuilder::default()
+    let mut viewport = egui::ViewportBuilder::default()
         .with_title("Meteor Spawner")
         .with_inner_size([1500.0, 900.0])
         .with_min_inner_size([860.0, 520.0])
@@ -31,6 +36,9 @@ fn main() -> eframe::Result {
         .with_fullsize_content_view(true)
         .with_titlebar_shown(false)
         .with_title_shown(false);
+    if let Some(icon) = app_icon() {
+        viewport = viewport.with_icon(icon);
+    }
     let mut options = eframe::NativeOptions {
         viewport,
         depth_buffer: 32,
@@ -52,4 +60,17 @@ fn main() -> eframe::Result {
         options,
         Box::new(|cc| Ok(Box::new(app::App::new(cc)?))),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn the_app_icon_is_a_rounded_square() {
+        let icon = super::app_icon().expect("the icon reads as a PNG");
+        assert_eq!((icon.width, icon.height), (256, 256));
+        assert_eq!(icon.rgba.len(), 256 * 256 * 4);
+        // Clear outside the rounded corner, solid in the middle.
+        assert_eq!(icon.rgba[3], 0);
+        assert_eq!(icon.rgba[(128 * 256 + 128) * 4 + 3], 255);
+    }
 }
