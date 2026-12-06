@@ -6,6 +6,7 @@ mod data;
 mod drape;
 mod gfx;
 mod ground;
+mod inspect;
 mod job;
 mod list;
 mod navmesh;

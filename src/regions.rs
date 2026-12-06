@@ -152,22 +152,49 @@ impl Region {
             .unwrap_or_default()
     }
 
-    // Problems the server would trip on.
-    pub fn issues(&self) -> Vec<&'static str> {
-        let mut issues = Vec::new();
-        if self.polygon.len() < 3 {
-            issues.push("needs at least 3 points");
+    // Every NM's chance added up, 1 being every spawn.
+    pub fn nm_share(&self) -> f64 {
+        self.nm.iter().map(|n| n.chance.0).sum()
+    }
+
+    pub fn issues(&self) -> Vec<Issue> {
+        let found = [
+            (self.polygon.len() < 3, Issue::FewPoints),
+            (self.max_up < 1, Issue::NoMaxUp),
+            (self.min_level > self.max_level, Issue::LevelsCrossed),
+            (self.nm_share() > 1.0, Issue::ChancesOver),
+        ];
+        let found = found.into_iter().filter(|(is, _)| *is);
+        found.map(|(_, issue)| issue).collect()
+    }
+}
+
+// A problem the server would trip on.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum Issue {
+    FewPoints,
+    NoMaxUp,
+    LevelsCrossed,
+    ChancesOver,
+}
+
+impl Issue {
+    // How many things a region is checked for.
+    pub const COUNT: usize = 4;
+
+    pub fn text(self) -> &'static str {
+        match self {
+            Issue::FewPoints => "needs at least 3 points",
+            Issue::NoMaxUp => "max up must be at least 1",
+            Issue::LevelsCrossed => "min level is above max level",
+            Issue::ChancesOver => "NM chances add up to more than 100%",
         }
-        if self.max_up < 1 {
-            issues.push("max up must be at least 1");
-        }
-        if self.min_level > self.max_level {
-            issues.push("min level is above max level");
-        }
-        if self.nm.iter().map(|n| n.chance.0).sum::<f64>() > 1.0 {
-            issues.push("NM chances add up to more than 100%");
-        }
-        issues
+    }
+}
+
+impl std::fmt::Display for Issue {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.text())
     }
 }
 
@@ -352,9 +379,13 @@ mod tests {
             [0.0, 0.0],
         );
         r.min_level = 5;
+        assert_eq!(r.issues(), [Issue::FewPoints, Issue::LevelsCrossed]);
         assert_eq!(
-            r.issues(),
-            vec!["needs at least 3 points", "min level is above max level"]
+            r.issues()
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>(),
+            ["needs at least 3 points", "min level is above max level"]
         );
         assert_eq!(r.band(), None);
     }

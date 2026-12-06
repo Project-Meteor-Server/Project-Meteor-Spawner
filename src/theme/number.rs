@@ -6,8 +6,8 @@ use egui::{
 };
 
 use super::{
-    mix, mono, motion, ACCENT, ACCENT_INK, FS_SM, LINE_STRONG, R, SURFACE_1, SURFACE_3, TEXT_MUTED,
-    TEXT_STRONG,
+    mix, mono, motion, ACCENT, ACCENT_INK, DANGER, FS_SM, LINE_STRONG, R, SURFACE_1, SURFACE_3,
+    TEXT_MUTED, TEXT_STRONG,
 };
 
 // How far the pointer travels for one step.
@@ -142,27 +142,39 @@ fn same(a: f64, b: f64) -> bool {
 
 // A number in a box of the given size. Dragging it sideways changes it. A click turns it into a
 // text box, where Up and Down step it, Enter keeps what was typed and Esc puts the old value back.
-// True when the value changed.
-pub fn field(ui: &mut Ui, value: &mut f64, bounds: Bounds, size: Vec2) -> bool {
+// True when the value changed. It is red while `bad`: its value is part of a problem.
+pub fn field(ui: &mut Ui, value: &mut f64, bounds: Bounds, size: Vec2, bad: bool) -> bool {
     let (id, rect) = ui.allocate_space(size);
+    let wrong = motion::toggle(ui.ctx(), id.with("bad"), bad, motion::STATE);
+    let idle = Idle {
+        line: mix(LINE_STRONG, DANGER, wrong),
+        ink: mix(TEXT_STRONG, DANGER, wrong),
+    };
     let old = *value;
     let typing = ui.memory_mut(|m| {
         m.interested_in_focus(id, ui.layer_id());
         m.has_focus(id)
     });
     if typing {
-        paint_box(ui, id, rect, false, false, true);
+        paint_box(ui, id, rect, false, false, true, idle);
         type_in(ui, id, rect, value, bounds);
     } else {
         // The text box takes one more id. Take it here too, so what follows keeps its ids.
         ui.skip_ahead_auto_ids(1);
         ui.data_mut(|d| d.remove::<Typing>(id));
-        scrub(ui, id, rect, value, bounds);
+        scrub(ui, id, rect, value, bounds, idle);
     }
     !same(*value, old)
 }
 
-fn scrub(ui: &Ui, id: Id, rect: Rect, value: &mut f64, bounds: Bounds) {
+// The box's outline and digits while it is left alone.
+#[derive(Clone, Copy)]
+struct Idle {
+    line: Color32,
+    ink: Color32,
+}
+
+fn scrub(ui: &Ui, id: Id, rect: Rect, value: &mut f64, bounds: Bounds, idle: Idle) {
     let response = ui
         .interact(rect, id, Sense::click_and_drag())
         .on_hover_cursor(CursorIcon::ResizeHorizontal)
@@ -180,7 +192,7 @@ fn scrub(ui: &Ui, id: Id, rect: Rect, value: &mut f64, bounds: Bounds) {
         }
         None => ui.data_mut(|d| d.remove::<Scrub>(id)),
     }
-    let ink = paint_box(ui, id, rect, response.hovered(), dragging, false);
+    let ink = paint_box(ui, id, rect, response.hovered(), dragging, false, idle);
     let text = bounds.shown(*value);
     if ui.is_rect_visible(rect) {
         ui.painter().text(
@@ -269,7 +281,15 @@ fn select_all(ui: &Ui, id: Id, text: &str) {
 }
 
 // Paints the box and tells the color for the digits.
-fn paint_box(ui: &Ui, id: Id, rect: Rect, hovered: bool, held: bool, typing: bool) -> Color32 {
+fn paint_box(
+    ui: &Ui,
+    id: Id,
+    rect: Rect,
+    hovered: bool,
+    held: bool,
+    typing: bool,
+    idle: Idle,
+) -> Color32 {
     let ctx = ui.ctx();
     let hover = motion::toggle(ctx, id.with("hover"), hovered, motion::FAST);
     let fill = motion::toggle(ctx, id.with("held"), held, motion::FAST);
@@ -277,7 +297,7 @@ fn paint_box(ui: &Ui, id: Id, rect: Rect, hovered: bool, held: bool, typing: boo
     if ui.is_rect_visible(rect) {
         let radius = CornerRadius::same(R);
         let back = mix(mix(SURFACE_3, SURFACE_1, edit), ACCENT, fill);
-        let line = mix(mix(LINE_STRONG, TEXT_MUTED, hover), ACCENT, edit.max(fill));
+        let line = mix(mix(idle.line, TEXT_MUTED, hover), ACCENT, edit.max(fill));
         ui.painter().rect_filled(rect, radius, back);
         ui.painter()
             .rect_stroke(rect, radius, Stroke::new(1.0, line), StrokeKind::Inside);
@@ -286,7 +306,7 @@ fn paint_box(ui: &Ui, id: Id, rect: Rect, hovered: bool, held: bool, typing: boo
     if fill > 0.5 {
         ACCENT_INK
     } else {
-        TEXT_STRONG
+        idle.ink
     }
 }
 
@@ -481,7 +501,7 @@ mod tests {
             let mut out = self.ctx.run_ui(input, |ui| {
                 *began_typing = ui.ctx().text_edit_focused();
                 *middle = ui.cursor().min + SIZE / 2.0;
-                field(ui, value, bounds, SIZE);
+                field(ui, value, bounds, SIZE, false);
                 *next = ui.next_auto_id();
             });
             // Nothing draws the font texture here, and egui will not let it be dropped unseen.

@@ -81,6 +81,8 @@ src/
   sql.rs        Replays MySQL dumps and seeds into tables in memory
   regions.rs    Region files: read, edit, write
   list.rs       The region list: numbers for regions that share a name, the filter, class groups
+  inspect.rs    What the right panel says: a region as a sentence, a zone's totals, the legacy classes
+                with no region yet
   job.rs        A load's steps and progress, and stopping it when another load starts
   navmesh.rs    Sorts collision into floor, wall and water and builds the navmesh's tiles, as navgen does
   navmesh/

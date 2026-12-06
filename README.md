@@ -129,8 +129,13 @@ row to read why. **NM** and **Problems** under the filter list only those.
 | Double-click an edge       | Add a corner            |
 | `Alt`-click a corner       | Remove the corner       |
 
-The panel on the right holds the selected region's name, levels, how many monsters it keeps up, and its
-notorious monster lottery.
+The panel on the right says what the selected region does in a sentence, then holds its name, class, how many
+monsters it keeps up, their levels, how long they take to come back, and its notorious monster lottery. A
+problem the server would trip on shows in red under the field that causes it.
+
+With no region selected, the panel sums up the zone: its regions, the monsters up at once, the NM lotteries,
+the problems, and the legacy classes that have no region yet. **Draw** next to one picks that class and starts
+drawing.
 
 Drag a number in that panel sideways to change it. `Shift` makes the drag finer and `Ctrl` goes by 5. Click a
 number to type one: `Enter` keeps it, `Esc` puts the old value back, and `Up` and `Down` step it.

@@ -354,6 +354,28 @@ pub fn danger(ui: &mut Ui, text: &str) -> Response {
     )
 }
 
+// The height of a full-size button.
+pub const BUTTON_H: f32 = 28.0;
+
+// An outlined button as wide as there is room, for something not to be clicked lightly: an
+// icon, then the words, in red.
+pub fn ghost_danger(ui: &mut Ui, glyph: &str, text: &str) -> Response {
+    let format = |font_id| egui::TextFormat {
+        font_id,
+        color: DANGER,
+        valign: egui::Align::Center,
+        ..Default::default()
+    };
+    let mut job = egui::text::LayoutJob::default();
+    job.append(glyph, 0.0, format(icons(13.0)));
+    job.append(text, 6.0, format(FontId::proportional(FS_NAV)));
+    let size = Vec2::new(ui.available_width(), BUTTON_H);
+    // A button lines its words up as the layout around it does.
+    let centered = egui::Layout::top_down(egui::Align::Center);
+    ui.with_layout(centered, |ui| ui.add(egui::Button::new(job).min_size(size)))
+        .inner
+}
+
 // A hairline-outlined button.
 pub fn ghost(ui: &mut Ui, text: impl Into<egui::WidgetText>, enabled: bool) -> Response {
     ui.add_enabled(enabled, egui::Button::new(text))
@@ -808,6 +830,196 @@ pub fn key_cap(painter: &egui::Painter, right: egui::Pos2, key: &str) {
         egui::StrokeKind::Inside,
     );
     painter.galley(rect.center() - galley.size() / 2.0, galley, TEXT_MUTED);
+}
+
+// The height of one line of a form, and of the number fields in it.
+pub const FIELD_H: f32 = 24.0;
+// The width a form keeps for its labels.
+pub const LABEL_W: f32 = 84.0;
+
+// One line of a form: what it sets on the left, the value on the right.
+pub fn field_row<R>(ui: &mut Ui, label: &str, add: impl FnOnce(&mut Ui) -> R) -> R {
+    let row = ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
+        let (rect, _) = ui.allocate_exact_size(Vec2::new(LABEL_W, FIELD_H), Sense::hover());
+        ui.painter().text(
+            rect.left_center(),
+            egui::Align2::LEFT_CENTER,
+            label,
+            FontId::proportional(FS_SM),
+            TEXT_MUTED,
+        );
+        add(ui)
+    });
+    row.inner
+}
+
+// A section's name.
+pub fn section_label(ui: &mut Ui, text: &str) {
+    ui.label(RichText::new(text).size(FS_XS).color(TEXT_MUTED));
+}
+
+// A small aside next to a value: a unit, a count, an id.
+pub fn meta(ui: &mut Ui, text: impl Into<String>) {
+    meta_in(ui, text, TEXT_MUTED);
+}
+
+pub fn meta_in(ui: &mut Ui, text: impl Into<String>, color: Color32) {
+    ui.label(RichText::new(text).font(mono(FS_XS)).color(color));
+}
+
+// What is wrong, said where it is wrong. It fades in and out with `on`; `indent` lines it up
+// under a form's values. `key` tells this line from the others.
+pub fn problem(
+    ui: &mut Ui,
+    key: impl std::hash::Hash + std::fmt::Debug,
+    on: bool,
+    text: &str,
+    indent: f32,
+) {
+    let id = egui::Id::unique(("problem", key));
+    let shown = motion::toggle(ui.ctx(), id, on, motion::STATE);
+    if shown <= 0.0 {
+        return;
+    }
+    ui.horizontal(|ui| {
+        ui.multiply_opacity(shown);
+        ui.spacing_mut().item_spacing.x = 6.0;
+        if indent > 0.0 {
+            ui.add_space(indent);
+        }
+        let (dot, _) = ui.allocate_exact_size(Vec2::new(6.0, 16.0), Sense::hover());
+        ui.painter().circle_filled(dot.center(), 3.0, DANGER);
+        let text = RichText::new(text).size(FS_SM - 0.5).color(DANGER);
+        ui.add(egui::Label::new(text).wrap());
+    });
+}
+
+// How much of a whole is taken: a thin bar filled from the left.
+pub fn share_bar(ui: &mut Ui, share: f32, color: Color32) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 4.0), Sense::hover());
+    if ui.is_rect_visible(rect) {
+        let radius = CornerRadius::same(2);
+        ui.painter().rect_filled(rect, radius, SURFACE_4);
+        let mut filled = rect;
+        filled.set_width(rect.width() * share.clamp(0.0, 1.0));
+        ui.painter().rect_filled(filled, radius, color);
+    }
+}
+
+// A small outlined button for an action inside a row.
+pub fn small(ui: &mut Ui, text: &str, enabled: bool) -> Response {
+    let text = RichText::new(text).size(FS_SM - 0.5);
+    let button = egui::Button::new(text)
+        .small()
+        .min_size(Vec2::new(0.0, 22.0));
+    ui.add_enabled(enabled, button)
+}
+
+// A number over what it counts.
+pub fn stat(ui: &mut Ui, value: &str, label: &str, color: Color32) {
+    ui.vertical(|ui| {
+        ui.spacing_mut().item_spacing.y = 2.0;
+        ui.label(RichText::new(value).font(mono(FS_LG)).color(color));
+        ui.label(RichText::new(label).size(FS_XS).color(TEXT_MUTED));
+    });
+}
+
+// A small outlined word or two beside a title. It is not clicked.
+pub fn tag(ui: &mut Ui, mark: Option<Mark>, text: &str, color: Color32) -> Response {
+    const PAD: f32 = 8.0;
+    const GAP: f32 = 5.0;
+    let galley = ui
+        .painter()
+        .layout_no_wrap(text.to_owned(), FontId::proportional(FS_XS), color);
+    let lead = if mark.is_some() { 11.0 + GAP } else { 0.0 };
+    let size = Vec2::new(PAD * 2.0 + lead + galley.size().x, 22.0);
+    let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
+    if !ui.is_rect_visible(rect) {
+        return response;
+    }
+    let painter = ui.painter();
+    painter.rect_stroke(
+        rect,
+        CornerRadius::same(R),
+        Stroke::new(1.0, color.gamma_multiply(0.35)),
+        egui::StrokeKind::Inside,
+    );
+    let left = rect.left() + PAD;
+    match mark {
+        Some(Mark::Star) => {
+            let at = egui::pos2(left + 5.5, rect.center().y);
+            painter.text(
+                at,
+                egui::Align2::CENTER_CENTER,
+                icon::STAR,
+                icons(11.0),
+                color,
+            );
+        }
+        Some(Mark::Dot) => {
+            painter.circle_filled(egui::pos2(left + 5.5, rect.center().y), 3.0, color);
+        }
+        None => {}
+    }
+    let at = egui::pos2(left + lead, rect.center().y - galley.size().y / 2.0);
+    painter.galley(at, galley, color);
+    response
+}
+
+// A tick, for something that is in order.
+pub fn tick(ui: &mut Ui, color: Color32) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::splat(14.0), Sense::hover());
+    let c = rect.center();
+    let points = vec![
+        c + Vec2::new(-4.0, 0.5),
+        c + Vec2::new(-1.2, 3.2),
+        c + Vec2::new(4.2, -3.0),
+    ];
+    ui.painter()
+        .add(egui::Shape::line(points, Stroke::new(1.5, color)));
+}
+
+// A name edited where it is shown: it gets a box only when pointed at or typed in. `after` is
+// shown after the name, greyed, while the name is not being typed.
+pub fn title_edit(ui: &mut Ui, text: &mut String, after: Option<&str>) -> Response {
+    const PAD: i8 = 6;
+    let font = FontId::proportional(FS_LG);
+    let edit = egui::TextEdit::singleline(text)
+        .font(font.clone())
+        .text_color(TEXT_STRONG)
+        .frame(egui::Frame::NONE.inner_margin(Margin::symmetric(PAD, 4)))
+        .desired_width(f32::INFINITY);
+    let response = ui.add(edit);
+    let rect = response.rect;
+    let typing = response.has_focus();
+    let ctx = ui.ctx();
+    let hover = motion::toggle(
+        ctx,
+        response.id.with("hover"),
+        response.hovered(),
+        motion::FAST,
+    );
+    let edit = motion::toggle(ctx, response.id.with("typing"), typing, motion::STATE);
+    let line = mix(LINE_STRONG.gamma_multiply(hover), ACCENT, edit);
+    ui.painter().rect_stroke(
+        rect,
+        CornerRadius::same(R),
+        Stroke::new(1.0, line),
+        egui::StrokeKind::Inside,
+    );
+    if let Some(after) = after.filter(|_| !typing) {
+        let painter = ui.painter().with_clip_rect(rect);
+        let name = painter.layout_no_wrap(text.clone(), font.clone(), TEXT_STRONG);
+        let after = painter.layout_no_wrap(after.to_owned(), font, TEXT_MUTED);
+        let left = rect.left() + f32::from(PAD) + name.size().x + 5.0;
+        // A name too long for its box has no room for it.
+        if left + after.size().x <= rect.right() - f32::from(PAD) {
+            let at = egui::pos2(left, rect.center().y - after.size().y / 2.0);
+            painter.galley(at, after, TEXT_MUTED);
+        }
+    }
+    response
 }
 
 pub fn hairline(ui: &mut Ui) {

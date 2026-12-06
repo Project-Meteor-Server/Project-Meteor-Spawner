@@ -2,8 +2,9 @@
 
 use super::{App, LeftTab, Scope, Tool, MOD};
 use crate::data::{ActorClass, Zone};
+use crate::inspect::{self, Tone, Unplaced};
 use crate::list::{self, Line, Order, Query, Show};
-use crate::regions::{polygon_area, Nm, Num, Region};
+use crate::regions::{polygon_area, Issue, Nm, Num, Region};
 use crate::theme::motion;
 use crate::theme::number::Bounds;
 use crate::theme::{self, icon, Mark};
@@ -384,12 +385,12 @@ impl App {
         picked
     }
 
-    // The region's name as the list shows it: numbered when other regions share the name.
-    fn listed_name(&self, region: &Region) -> String {
+    // The number the list shows after the region's name, when other regions share the name.
+    fn listed_number(&self, region: &Region) -> Option<String> {
         let regions = self.doc.as_ref().map_or(&[][..], |d| &d.regions);
-        let at = regions.iter().position(|r| r.id == region.id);
-        let number = at.and_then(|i| list::numbers(regions).get(i).copied());
-        list::shown_name(region, number.unwrap_or(1))
+        let at = regions.iter().position(|r| r.id == region.id)?;
+        let number = list::numbers(regions).get(at).copied()?;
+        (number > 1).then(|| number.to_string())
     }
 
     pub(super) fn class_list(&mut self, ui: &mut Ui) {
@@ -490,10 +491,13 @@ impl App {
             self.editing = None;
         }
         let Some(region) = self.selected_region().cloned() else {
-            self.help(ui);
+            self.zone_summary(ui);
             return;
         };
         let picked = self.picked_class().cloned();
+        let class = self.catalog.class(region.actor_class_id).cloned();
+        let number = self.listed_number(&region);
+        let issues = region.issues();
         let mut edited = region.clone();
         let mut delete = false;
 
@@ -504,17 +508,32 @@ impl App {
             motion::STATE,
         );
         ui.multiply_opacity(shown);
-        if region_title(ui, &region, &self.listed_name(&region)) {
+        if region_title(ui, &mut edited, number.as_deref(), &issues) {
             self.frame_region(&region.id);
         }
+        let under_title = Margin {
+            top: 0,
+            ..Margin::same(12)
+        };
+        let frame = egui::Frame::new().inner_margin(under_title);
+        frame.show(ui, |ui| said(ui, &region, class.as_ref()));
         theme::hairline(ui);
+        let room = (ui.available_height() - FOOT_H).max(0.0);
         egui::ScrollArea::vertical()
             .auto_shrink(false)
+            .max_height(room)
             .show(ui, |ui| {
-                section(ui, |ui| self.basics(ui, &mut edited, picked.as_ref()));
-                section(ui, |ui| lottery(ui, &mut edited, picked.as_ref()));
-                section(ui, |ui| delete = summary(ui, &region));
+                let (class, picked) = (class.as_ref(), picked.as_ref());
+                section(ui, |ui| spawns(ui, &mut edited, class, picked, &issues));
+                section(ui, |ui| lottery(ui, &mut edited, class, picked, &issues));
+                section(ui, |ui| shape(ui, &region, &issues));
+                section(ui, |ui| checks(ui, &issues));
             });
+        theme::hairline(ui);
+        let frame = egui::Frame::new().inner_margin(Margin::same(FOOT_PAD));
+        frame.show(ui, |ui| {
+            delete = theme::ghost_danger(ui, icon::TRASH, "Delete region").clicked();
+        });
 
         if delete {
             self.delete_region(&region.id);
@@ -525,70 +544,62 @@ impl App {
         }
     }
 
-    fn help(&self, ui: &mut Ui) {
-        let picked = self.picked_class().map_or_else(
-            || "none".to_owned(),
-            |c| format!("{} ({}, {})", c.name, c.id, c.model),
-        );
-        let lines = [
-            ("Camera", HELP_CAMERA.to_owned()),
-            ("Regions", HELP_REGIONS.to_owned()),
-            ("Picked class", picked),
-        ];
-        let frame = egui::Frame::new().inner_margin(Margin::same(12));
-        frame.show(ui, |ui| {
-            ui.spacing_mut().item_spacing.y = 12.0;
-            for (head, body) in lines {
-                let format = |color| egui::TextFormat {
-                    font_id: egui::FontId::proportional(theme::FS_SM),
-                    color,
-                    ..Default::default()
-                };
-                let mut job = egui::text::LayoutJob::default();
-                job.append(head, 0.0, format(theme::TEXT_MUTED));
-                job.append(&format!(": {body}"), 0.0, format(theme::TEXT_FAINT));
-                ui.label(job);
-            }
-            let keys = format!("{MOD}S saves the zone's region file. {MOD}Z undoes.");
-            theme::hint(ui, keys);
-        });
-    }
+    // With nothing selected: the zone in numbers, and the old classes that have no region yet.
+    fn zone_summary(&mut self, ui: &mut Ui) {
+        let pad = egui::Frame::new().inner_margin(Margin::same(12));
+        let Some(doc) = &self.doc else {
+            pad.show(ui, |ui| {
+                theme::hint(ui, "Pick a zone in the header to see its regions.");
+            });
+            return;
+        };
+        let title = self.zone().map_or(doc.zone_name.as_str(), Zone::title);
+        let totals = inspect::totals(&doc.regions);
+        let legacy = self.catalog.legacy.get(&self.zone_id);
+        let (left, all) = inspect::unplaced(legacy.map_or(&[], Vec::as_slice), &doc.regions);
+        let mut draw = None;
 
-    fn basics(&self, ui: &mut Ui, edited: &mut Region, picked: Option<&ActorClass>) {
-        theme::label(ui, "Name");
-        ui.add(
-            egui::TextEdit::singleline(&mut edited.name)
-                .desired_width(f32::INFINITY)
-                .margin(Margin::symmetric(8, 5)),
-        );
-        ui.add_space(6.0);
-        theme::label(ui, "Actor class");
-        let class = self.catalog.class(edited.actor_class_id);
-        let model = class.map_or("?", |c| c.model.as_str());
-        ui.label(
-            RichText::new(format!("{} · {model}", edited.actor_class_id))
-                .font(theme::mono(theme::FS_SM))
-                .color(theme::TEXT_MUTED),
-        );
-        let other = picked.filter(|c| c.id != edited.actor_class_id);
-        let text = format!("Use {}", picked.map_or("picked class", |c| c.name.as_str()));
-        let button = egui::Button::new(text).min_size(Vec2::new(ui.available_width(), 28.0));
-        if ui.add_enabled(other.is_some(), button).clicked() {
-            if let Some(c) = other {
-                edited.actor_class_id = c.id;
-                edited.pool_id = c.pools.first().copied();
-                edited.name = c.name.clone();
-            }
+        zone_title(ui, title);
+        let under_title = Margin {
+            top: 0,
+            ..Margin::same(12)
+        };
+        let frame = egui::Frame::new().inner_margin(under_title);
+        frame.show(ui, |ui| zone_totals(ui, &totals));
+        theme::hairline(ui);
+        egui::ScrollArea::vertical()
+            .auto_shrink(false)
+            .show(ui, |ui| {
+                pad.show(ui, |ui| {
+                    ui.spacing_mut().item_spacing.y = 4.0;
+                    ui.horizontal(|ui| {
+                        theme::section_label(ui, "Legacy classes with no region yet");
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            theme::meta(ui, format!("{} of {all}", left.len()));
+                        });
+                    });
+                    if all == 0 {
+                        theme::hint(ui, "This zone has no legacy spawns.");
+                    } else if left.is_empty() {
+                        theme::hint(ui, "Every legacy class has a region.");
+                    }
+                    for class in &left {
+                        if unplaced_row(ui, class, self.catalog.class(class.class)) {
+                            draw = Some(class.class);
+                        }
+                    }
+                    if let Some(c) = self.picked_class() {
+                        ui.add_space(8.0);
+                        let picked = format!("Picked class: {} ({}, {})", c.name, c.id, c.model);
+                        theme::hint(ui, picked);
+                    }
+                });
+            });
+
+        if let Some(class) = draw {
+            self.class_id = Some(class);
+            self.set_tool(Tool::Draw);
         }
-        ui.add_space(6.0);
-        ui.columns(2, |cols| {
-            number(&mut cols[0], "Max up", &mut edited.max_up, 1, 99);
-            number(&mut cols[1], "Respawn (s)", &mut edited.respawn, 0, 86400);
-        });
-        ui.columns(2, |cols| {
-            number(&mut cols[0], "Min level", &mut edited.min_level, 1, 99);
-            number(&mut cols[1], "Max level", &mut edited.max_level, 1, 99);
-        });
     }
 
     // Key hints on the left, what last happened on the right.
@@ -873,11 +884,6 @@ fn points_text(count: usize) -> String {
     format!("{count} point{plural}")
 }
 
-const HELP_CAMERA: &str =
-    "right-drag to look, WASD to move, Q/E down/up, Shift to boost, wheel for speed.";
-const HELP_REGIONS: &str = "click one to select it. Pick an actor class on the left, then press R \
-                            (or the draw tool) and click points on the ground.";
-
 const NM_TIP: &str = "Only regions with an NM lottery";
 const PROBLEMS_TIP: &str = "Only regions the server would trip on";
 const BY_CLASS_TIP: &str = "Grouped by class. Click for the file's order.";
@@ -910,7 +916,8 @@ fn region_row(ui: &mut Ui, r: &Region, number: u32, order: Order, on: bool) -> e
     if issues.is_empty() {
         row
     } else {
-        row.on_hover_text(issues.join("\n"))
+        let why: Vec<&str> = issues.iter().map(|i| i.text()).collect();
+        row.on_hover_text(why.join("\n"))
     }
 }
 
@@ -955,34 +962,66 @@ fn nothing_listed(query: &Query, show: Show) -> &'static str {
 fn section(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
     let frame = egui::Frame::new().inner_margin(Margin::same(12));
     frame.show(ui, |ui| {
-        ui.spacing_mut().item_spacing.y = 6.0;
+        ui.spacing_mut().item_spacing.y = 8.0;
         add(ui);
     });
     theme::hairline(ui);
 }
 
-const FIELD_H: f32 = 28.0;
+// The room the Delete button takes under the fields: its hairline, the button and the margin
+// around it.
+const FOOT_PAD: i8 = 12;
+const FOOT_H: f32 = 1.0 + theme::BUTTON_H + 2.0 * FOOT_PAD as f32;
 // An NM's chance, in percent to one decimal place.
 const PERCENT: Bounds = Bounds {
     min: 0.0,
     max: 100.0,
     decimals: 1,
 };
+const USE_TIP: &str = "Pick another class in Actor classes to change this region's";
 
-fn number(ui: &mut Ui, text: &str, value: &mut u32, lo: u32, hi: u32) {
-    ui.vertical(|ui| {
-        theme::label(ui, text);
-        let mut number = f64::from(*value);
-        let size = Vec2::new(ui.available_width(), FIELD_H);
-        if theme::number::field(ui, &mut number, Bounds::whole(lo, hi), size) {
-            *value = number.round() as u32;
-        }
-    });
+// A whole number's field, `width` wide. `bad` marks a value that is part of a problem.
+fn whole(ui: &mut Ui, value: &mut u32, (lo, hi): (u32, u32), width: f32, bad: bool) {
+    let mut number = f64::from(*value);
+    let size = Vec2::new(width, theme::FIELD_H);
+    if theme::number::field(ui, &mut number, Bounds::whole(lo, hi), size, bad) {
+        *value = number.round() as u32;
+    }
 }
 
-// The region's name as the list has it, and a button that flies the camera to the region. True
-// when that was clicked.
-fn region_title(ui: &mut Ui, region: &Region, name: &str) -> bool {
+fn muted(ui: &mut Ui, text: &str) {
+    ui.label(
+        RichText::new(text)
+            .size(theme::FS_SM)
+            .color(theme::TEXT_MUTED),
+    );
+}
+
+// A value that is read here, not set.
+fn value(ui: &mut Ui, text: String) {
+    ui.label(
+        RichText::new(text)
+            .font(theme::mono(theme::FS_SM))
+            .color(theme::TEXT),
+    );
+}
+
+fn swatch(ui: &mut Ui, class: u32) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::splat(8.0), Sense::hover());
+    ui.painter()
+        .rect_filled(rect, CornerRadius::same(2), theme::class_color(class));
+}
+
+// The problem's line under the field that has it.
+fn field_problem(ui: &mut Ui, issue: Issue, issues: &[Issue]) {
+    let text = inspect::capital(issue.text());
+    let indent = theme::LABEL_W + 6.0;
+    theme::problem(ui, issue, issues.contains(&issue), &text, indent);
+}
+
+// The region's name, edited in place, what marks it, and a button that flies the camera to the
+// region. True when that was clicked. `number` is what the list shows after the name.
+fn region_title(ui: &mut Ui, edited: &mut Region, number: Option<&str>, issues: &[Issue]) -> bool {
     let mut frame = false;
     let size = Vec2::new(ui.available_width(), theme::HEADER_H);
     ui.allocate_ui_with_layout(size, Layout::right_to_left(Align::Center), |ui| {
@@ -990,26 +1029,131 @@ fn region_title(ui: &mut Ui, region: &Region, name: &str) -> bool {
         frame = theme::icon_button(ui, icon::FRAME, false, true)
             .on_hover_text("Frame selected region (F)")
             .clicked();
+        if !issues.is_empty() {
+            // Only the count, to leave the name its room. The fields below say what is wrong.
+            let count = issues.len().to_string();
+            let why: Vec<String> = issues.iter().map(|i| inspect::capital(i.text())).collect();
+            theme::tag(ui, Some(Mark::Dot), &count, theme::DANGER).on_hover_text(why.join("\n"));
+        } else if !edited.nm.is_empty() {
+            theme::tag(ui, Some(Mark::Star), "NM", theme::MENTION)
+                .on_hover_text("Has an NM lottery");
+        }
         ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
             ui.add_space(12.0);
-            let (swatch, _) = ui.allocate_exact_size(Vec2::splat(8.0), Sense::hover());
-            let color = theme::class_color(region.actor_class_id);
-            ui.painter()
-                .rect_filled(swatch, CornerRadius::same(2), color);
-            let name = RichText::new(name).color(theme::TEXT_STRONG).strong();
-            ui.add(egui::Label::new(name).truncate());
+            swatch(ui, edited.actor_class_id);
+            theme::title_edit(ui, &mut edited.name, number);
         });
     });
     frame
 }
 
-fn lottery(ui: &mut Ui, edited: &mut Region, picked: Option<&ActorClass>) {
+// The region in a sentence: its numbers bright, what is wrong in red.
+fn said(ui: &mut Ui, region: &Region, class: Option<&ActorClass>) {
+    let mut job = egui::text::LayoutJob::default();
+    for span in inspect::sentence(region, class.map(|c| c.name.as_str())) {
+        let color = match span.tone {
+            Tone::Plain => theme::TEXT,
+            Tone::Strong => theme::TEXT_STRONG,
+            Tone::Mention => theme::MENTION,
+            Tone::Danger => theme::DANGER,
+        };
+        let format = egui::TextFormat {
+            font_id: FontId::proportional(theme::FS_SM),
+            color,
+            line_height: Some(theme::FS_SM * 1.5),
+            ..Default::default()
+        };
+        job.append(&span.text, 0.0, format);
+    }
+    ui.label(job);
+}
+
+fn spawns(
+    ui: &mut Ui,
+    edited: &mut Region,
+    class: Option<&ActorClass>,
+    picked: Option<&ActorClass>,
+    issues: &[Issue],
+) {
+    theme::section_label(ui, "Spawns");
+    theme::field_row(ui, "Actor class", |ui| {
+        swatch(ui, edited.actor_class_id);
+        let name = class.map_or("", |c| c.name.as_str());
+        let name = list::class_label(edited.actor_class_id, name);
+        let name = RichText::new(name)
+            .size(theme::FS_SM)
+            .color(theme::TEXT_STRONG);
+        ui.add(egui::Label::new(name).truncate());
+    });
+    let other = picked.filter(|c| c.id != edited.actor_class_id);
+    theme::field_row(ui, "", |ui| {
+        let model = class.map_or("?", |c| c.model.as_str());
+        theme::meta(ui, format!("{} · {model}", edited.actor_class_id));
+    });
+    let text = format!("Use {}", picked.map_or("picked class", |c| c.name.as_str()));
+    let used = theme::field_row(ui, "", |ui| {
+        let button = theme::small(ui, &text, other.is_some());
+        button.on_disabled_hover_text(USE_TIP).clicked()
+    });
+    if let (true, Some(c)) = (used, other) {
+        edited.actor_class_id = c.id;
+        edited.pool_id = c.pools.first().copied();
+        edited.name = c.name.clone();
+    }
+
+    theme::field_row(ui, "Max up", |ui| {
+        let bad = issues.contains(&Issue::NoMaxUp);
+        whole(ui, &mut edited.max_up, (1, 99), 48.0, bad);
+        theme::meta(ui, "at once");
+    });
+    field_problem(ui, Issue::NoMaxUp, issues);
+
+    let crossed = issues.contains(&Issue::LevelsCrossed);
+    theme::field_row(ui, "Levels", |ui| {
+        whole(ui, &mut edited.min_level, (1, 99), 40.0, crossed);
+        muted(ui, "to");
+        whole(ui, &mut edited.max_level, (1, 99), 40.0, crossed);
+    });
+    field_problem(ui, Issue::LevelsCrossed, issues);
+    // The way out sits under the problem, and goes with it.
+    let id = egui::Id::unique("swap-levels");
+    let shown = motion::toggle(ui.ctx(), id, crossed, motion::STATE);
+    if shown > 0.0 {
+        theme::field_row(ui, "", |ui| {
+            ui.multiply_opacity(shown);
+            if theme::small(ui, "Swap the two", crossed).clicked() {
+                std::mem::swap(&mut edited.min_level, &mut edited.max_level);
+            }
+        });
+    }
+
+    theme::field_row(ui, "Respawn", |ui| {
+        whole(ui, &mut edited.respawn, (0, 86_400), 56.0, false);
+        if edited.respawn < 60 {
+            theme::meta(ui, "s");
+        } else {
+            theme::meta(ui, format!("s · {}", inspect::duration(edited.respawn)));
+        }
+    });
+}
+
+fn lottery(
+    ui: &mut Ui,
+    edited: &mut Region,
+    class: Option<&ActorClass>,
+    picked: Option<&ActorClass>,
+    issues: &[Issue],
+) {
+    let over = issues.contains(&Issue::ChancesOver);
+    // A chance below nothing, from a file edited by hand, takes nothing off the rest.
+    let share = edited.nm_share().max(0.0);
     ui.horizontal(|ui| {
-        ui.label(RichText::new("NM lottery").color(theme::TEXT));
+        theme::section_label(ui, "NM lottery");
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             let fresh = picked.filter(|c| !edited.nm.iter().any(|n| n.actor_class_id == c.id));
             let text = format!("+ {}", picked.map_or("picked class", |c| c.name.as_str()));
-            if theme::ghost(ui, text, fresh.is_some()).clicked() {
+            if theme::small(ui, &text, fresh.is_some()).clicked() {
                 if let Some(c) = fresh {
                     edited.nm.push(Nm {
                         actor_class_id: c.id,
@@ -1030,78 +1174,187 @@ fn lottery(ui: &mut Ui, edited: &mut Region, picked: Option<&ActorClass>) {
     }
     let mut remove = None;
     for (i, n) in edited.nm.iter_mut().enumerate() {
-        if nm_card(ui, n) {
+        if nm_card(ui, n, over) {
             remove = Some(i);
         }
     }
     if let Some(i) = remove {
         edited.nm.remove(i);
     }
+    if !edited.nm.is_empty() {
+        let color = if over { theme::DANGER } else { theme::MENTION };
+        theme::share_bar(ui, share as f32, color);
+        let taken = inspect::percent(share);
+        if over {
+            theme::meta_in(ui, format!("{taken}% of spawns"), theme::DANGER);
+        } else {
+            let name = class.map_or("", |c| c.name.as_str());
+            let name = list::class_label(edited.actor_class_id, name);
+            let rest = inspect::percent(1.0 - share);
+            theme::meta(ui, format!("{taken}% NM · {rest}% stay {name}"));
+        }
+    }
+    let text = inspect::chances_over(share);
+    theme::problem(ui, Issue::ChancesOver, over, &text, 0.0);
 }
 
-// One NM's fields. True when its remove button was clicked.
-fn nm_card(ui: &mut Ui, n: &mut Nm) -> bool {
+// One NM's fields. True when its remove button was clicked. `over` marks its chance as part of
+// a lottery that adds up to too much.
+fn nm_card(ui: &mut Ui, n: &mut Nm, over: bool) -> bool {
     let mut remove = false;
     let frame = egui::Frame::new()
         .stroke(Stroke::new(1.0, theme::LINE_STRONG))
         .corner_radius(CornerRadius::same(theme::R))
-        .inner_margin(Margin::same(8));
+        .inner_margin(Margin::symmetric(10, 8));
     frame.show(ui, |ui| {
         ui.horizontal(|ui| {
             let star = RichText::new(icon::STAR)
                 .font(theme::icons(11.0))
                 .color(theme::MENTION);
             ui.label(star);
-            ui.label(RichText::new(&n.name).color(theme::TEXT));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let trash = theme::icon_button(ui, icon::TRASH, false, true);
-                remove = trash.on_hover_text("Remove").clicked();
-                let id = RichText::new(n.actor_class_id.to_string())
-                    .font(theme::mono(theme::FS_XS))
-                    .color(theme::TEXT_FAINT);
-                ui.label(id);
+                let close = theme::icon_button(ui, icon::CLOSE, false, true);
+                remove = close.on_hover_text(format!("Remove {}", n.name)).clicked();
+                theme::meta(ui, n.actor_class_id.to_string());
+                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                    let name = RichText::new(&n.name)
+                        .size(theme::FS_SM)
+                        .color(theme::TEXT_STRONG);
+                    ui.add(egui::Label::new(name).truncate());
+                });
             });
         });
-        ui.columns(3, |cols| {
-            cols[0].vertical(|ui| {
-                theme::label(ui, "Chance %");
-                let mut percent = (n.chance.0 * 1000.0).round() / 10.0;
-                let size = Vec2::new(ui.available_width(), FIELD_H);
-                if theme::number::field(ui, &mut percent, PERCENT, size) {
-                    n.chance = Num((percent * 10.0).round() / 1000.0);
-                }
-            });
-            number(&mut cols[1], "Min Lv", &mut n.min_level, 1, 99);
-            number(&mut cols[2], "Max Lv", &mut n.max_level, 1, 99);
+        theme::field_row(ui, "Chance", |ui| {
+            let mut percent = (n.chance.0 * 1000.0).round() / 10.0;
+            let size = Vec2::new(48.0, theme::FIELD_H);
+            if theme::number::field(ui, &mut percent, PERCENT, size, over) {
+                n.chance = Num((percent * 10.0).round() / 1000.0);
+            }
+            theme::meta(ui, "%");
+        });
+        theme::field_row(ui, "Levels", |ui| {
+            whole(ui, &mut n.min_level, (1, 99), 40.0, false);
+            muted(ui, "to");
+            whole(ui, &mut n.max_level, (1, 99), 40.0, false);
         });
     });
     remove
 }
 
-// Warnings, size and where the region came from. True when Delete was clicked.
-fn summary(ui: &mut Ui, region: &Region) -> bool {
-    let issues = region.issues();
-    if !issues.is_empty() {
-        let text = RichText::new(issues.join("; "))
-            .size(theme::FS_SM)
-            .color(theme::DANGER);
-        ui.label(text);
-    }
-    let poly = region.points();
-    let area = polygon_area(&poly).round() as u64;
-    let group = region.source.as_ref().and_then(|s| s.get("groupId"));
-    let from = group.map_or_else(String::new, |g| {
-        let spawns = region.source_bnpc_ids().len();
-        format!(" · from group {g} ({spawns} spawns)")
+// What the outline covers and where the region came from. None of it is set here.
+fn shape(ui: &mut Ui, region: &Region, issues: &[Issue]) {
+    theme::section_label(ui, "Shape");
+    let points = region.points();
+    theme::field_row(ui, "Corners", |ui| {
+        value(ui, points.len().to_string());
+        let area = polygon_area(&points).round() as u64;
+        theme::meta(ui, format!("{} m²", inspect::grouped(area)));
     });
-    ui.label(
-        RichText::new(format!("{} points · {area} m²{from}", poly.len()))
-            .font(theme::mono(theme::FS_XS))
-            .color(theme::TEXT_FAINT),
-    );
-    ui.add_space(4.0);
-    let delete = egui::Button::new(RichText::new("Delete region").color(theme::DANGER));
-    ui.add(delete).clicked()
+    field_problem(ui, Issue::FewPoints, issues);
+    theme::field_row(ui, "Ground", |ui| match region.band() {
+        Some([low, high]) => value(ui, format!("y {low:.1} to {high:.1}")),
+        None => theme::meta(ui, "not known"),
+    });
+    if let Some(from) = inspect::made_from(region) {
+        theme::field_row(ui, "Made from", |ui| {
+            let from = RichText::new(from).size(theme::FS_SM).color(theme::TEXT);
+            ui.add(egui::Label::new(from).truncate());
+        });
+    }
+}
+
+// Whether the region passes what the server checks.
+fn checks(ui: &mut Ui, issues: &[Issue]) {
+    theme::section_label(ui, "Checks");
+    ui.horizontal(|ui| {
+        if issues.is_empty() {
+            theme::tick(ui, theme::SUCCESS);
+            ui.label(RichText::new("No problems").size(theme::FS_SM));
+        } else {
+            let text = inspect::count(issues.len(), "problem");
+            ui.label(RichText::new(text).size(theme::FS_SM).color(theme::DANGER));
+        }
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            theme::meta(ui, format!("{} checks", Issue::COUNT));
+        });
+    });
+}
+
+fn zone_title(ui: &mut Ui, title: &str) {
+    let size = Vec2::new(ui.available_width(), theme::HEADER_H);
+    ui.allocate_ui_with_layout(size, Layout::right_to_left(Align::Center), |ui| {
+        ui.add_space(12.0);
+        theme::meta(ui, "nothing selected");
+        ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+            ui.add_space(12.0);
+            let title = RichText::new(title)
+                .size(theme::FS_LG)
+                .color(theme::TEXT_STRONG);
+            ui.add(egui::Label::new(title).truncate());
+        });
+    });
+}
+
+fn zone_totals(ui: &mut Ui, totals: &inspect::Totals) {
+    let plural = |n: usize, one: &'static str, many: &'static str| if n == 1 { one } else { many };
+    let problems = if totals.problems > 0 {
+        theme::DANGER
+    } else {
+        theme::TEXT_STRONG
+    };
+    let stats = [
+        (
+            inspect::grouped(totals.regions as u64),
+            plural(totals.regions, "region", "regions"),
+            theme::TEXT_STRONG,
+        ),
+        (
+            inspect::grouped(totals.up),
+            "up at once",
+            theme::TEXT_STRONG,
+        ),
+        (
+            inspect::grouped(totals.nm as u64),
+            plural(totals.nm, "NM lottery", "NM lotteries"),
+            theme::TEXT_STRONG,
+        ),
+        (
+            inspect::grouped(totals.problems as u64),
+            plural(totals.problems, "problem", "problems"),
+            problems,
+        ),
+    ];
+    ui.columns(stats.len(), |columns| {
+        for (column, (value, label, color)) in columns.iter_mut().zip(&stats) {
+            theme::stat(column, value, label, *color);
+        }
+    });
+}
+
+// One old class with no region yet. True when its Draw button was clicked. `known` is the class
+// in the catalog; without it there is nothing to draw with.
+fn unplaced_row(ui: &mut Ui, class: &Unplaced, known: Option<&ActorClass>) -> bool {
+    let mut draw = false;
+    let size = Vec2::new(ui.available_width(), 28.0);
+    let [low, high] = class.levels;
+    let row = ui.allocate_ui_with_layout(size, Layout::right_to_left(Align::Center), |ui| {
+        let button = theme::small(ui, "Draw", known.is_some());
+        draw = button
+            .on_hover_text("Pick this class and draw its region")
+            .clicked();
+        // As the region list has it: how many, then the levels.
+        theme::meta(ui, format!("×{} · {low}–{high}", class.spawns));
+        ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+            swatch(ui, class.class);
+            let name = list::class_label(class.class, known.map_or("", |c| c.name.as_str()));
+            let name = RichText::new(name).size(theme::FS_SM).color(theme::TEXT);
+            ui.add(egui::Label::new(name).truncate());
+        });
+    });
+    let spawns = inspect::count(class.spawns, "legacy spawn");
+    row.response
+        .on_hover_text(format!("{spawns}, level {low} to {high}"));
+    draw
 }
 
 #[cfg(test)]
