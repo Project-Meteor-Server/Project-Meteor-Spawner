@@ -91,6 +91,8 @@ src/
                 legacy spawn
   job.rs        A load's steps and progress, stopping it when another load starts, and running a step's
                 work on every core
+  cache.rs      What the collision and navmesh caches share: their folder, writing and reading a file, and
+                the size limit they keep to together
   navmesh.rs    Sorts collision into floor, wall and water and builds the navmesh's tiles, as navgen does
   navmesh/
     join.rs     Joins the tiles, adds drops off ledges and prunes what no seed reaches
@@ -108,6 +110,8 @@ src/
   sky.wgsl      Shader for the sky behind a zone
   zone.rs       Reads everything a zone's layout places from the game folder, its collision and its
                 weather
+  zone/
+    cache.rs    A zone's collision, with its surfaces sorted, kept in the cache folder
   zonegfx.rs    Draws the zone with its own materials: textures, blending, culling
   xiv/          Game file readers: containers, sheets, the zone to layout map, layouts, models,
                 collision shapes, textures, weather timelines and their curves, and the translator
@@ -150,7 +154,7 @@ running.
 ### Files and folders
 
 - Read only inside the folders set in Settings. Write only region files, and only inside the Regions folder,
-  and the catalog and navmesh caches, and only inside the app's folder in the system cache folder.
+  and the catalog, collision and navmesh caches, and only inside the app's folder in the system cache folder.
 - Never write to the game folder.
 - Treat every file as untrusted input, the game's included. Check sizes and offsets before using them.
 - Region files are shared with Meteor. Do not rename fields or change their shape without agreement in an

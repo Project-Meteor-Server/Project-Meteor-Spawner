@@ -1,6 +1,8 @@
 // A zone as the game draws it: every placed part with its mesh, its material's own programs,
 // its settings and its textures, read from the game folder and made ready for the GPU.
 
+pub mod cache;
+
 use crate::job::{Job, Step};
 use crate::xiv::collision::{self, Soup};
 use crate::xiv::model::{self, Attribute, Packing, Surface};
@@ -368,6 +370,15 @@ impl Sources {
         READING.hash(&mut h);
         self.hash(&mut h);
         h.finish()
+    }
+
+    // Whether every file is still as it was.
+    fn fresh(&self) -> bool {
+        let mut now = Sources::new(&self.game, &self.layouts);
+        for file in &self.files {
+            now.add(file.id);
+        }
+        now == *self
     }
 }
 

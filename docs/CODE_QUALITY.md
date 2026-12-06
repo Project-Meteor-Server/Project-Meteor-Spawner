@@ -120,7 +120,7 @@ The app reads the game install and a few data folders, and writes region files a
 keep it from touching anything else.
 
 - Read only inside the folders set in Settings. Write only region files, and only inside the Regions folder,
-  and the catalog and navmesh caches, and only inside the app's folder in the system cache folder.
+  and the catalog, collision and navmesh caches, and only inside the app's folder in the system cache folder.
 - Treat every file as untrusted, the game's included. Check lengths, offsets and counts before using them. A
   bad file gives an error in the window, never a crash or a huge allocation.
 - Never write to the game folder.
@@ -175,8 +175,9 @@ Baseline (macOS arm64, 2026-12-05): the release binary is 5.8 MB, and the app us
 Noscea (zone 128, 942,000 collision triangles, 101 regions, the drawn map's 749 parts and 121 textures, and a
 navmesh of 79,000 polygons and 598,000 triangles) open and idle, and about 375 MB at most while it loads, most
 of that while the navmesh tiles build on every core; about 360 MB when the navmesh comes from its cache. The
-catalog cache is about 0.6 MB, and the zone's navmesh cache file about 20 MB; the navmesh cache folder is held
-under 512 MB. `rerecast`, which builds the navmesh, adds about 0.1 MB and a second, older copy of `glam`. A
+catalog cache is about 0.6 MB, and the zone's collision and navmesh cache files about 20 MB each; the two cache
+folders are held under 512 MB together. `rerecast`, which builds the navmesh, adds about 0.1 MB and a second,
+older copy of `glam`. A
 change that makes the release
 binary bigger must say by how much, and why, in the pull request.
 

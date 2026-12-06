@@ -1,20 +1,18 @@
 // Built navmeshes kept in the cache folder, one file per zone, so opening a zone again skips the
 // build. A file is used only while the collision's game files and the seeds are as they were
-// when it was built, and only by the version of the app and of the build that made it. The
-// folder is kept under a size limit by dropping the files used least recently.
+// when it was built, and only by the version of the app and of the build that made it. `cache`
+// holds what is kept to a size limit.
 
 use super::{build, Navmesh, Poly, Surfaces};
+use crate::cache::{Reader, Slot, NAVMESH};
 use crate::job::Job;
 use std::hash::{DefaultHasher, Hasher};
-use std::path::{Path, PathBuf};
 
 const MAGIC: &[u8; 4] = b"SPNM";
 // Raise when the build, or what the file holds, changes.
 const VERSION: u32 = 1;
-const MAX_FILE_BYTES: u64 = 256 << 20;
-const MAX_FOLDER_BYTES: u64 = 512 << 20;
 
-// `sources` stands for the collision: `zone::Sources::key`.
+// `sources` stands for the collision's game files: `zone::Sources::key`.
 pub fn load_or_build(
     zone: u32,
     sources: u64,
@@ -24,18 +22,32 @@ pub fn load_or_build(
     seeds: &[[f32; 3]],
     job: &Job,
 ) -> Result<Option<Navmesh>, String> {
-    let dir = dirs::cache_dir().map(|d| d.join("meteor-spawner").join("navmesh"));
+    let root = crate::cache::root();
+    let slot = root.as_deref().map(|root| Slot::new(root, NAVMESH, zone));
     let key = key(sources, seeds);
-    let file = dir.as_ref().map(|d| d.join(format!("{zone}.bin")));
-    if let Some(mesh) = file.as_deref().and_then(|f| read(f, key)) {
-        return Ok(Some(mesh));
+    kept_or_built(slot.as_ref(), key, || {
+        build(positions, indices, surfaces, seeds, job)
+    })
+}
+
+// The navmesh in `slot` when it is there under `key` and sound, else a new one, which is then kept.
+fn kept_or_built(
+    slot: Option<&Slot>,
+    key: u64,
+    make: impl FnOnce() -> Result<Option<Navmesh>, String>,
+) -> Result<Option<Navmesh>, String> {
+    let kept = slot.and_then(|slot| {
+        let mesh = decode(&slot.read()?, key)?;
+        slot.touch();
+        Some(mesh)
+    });
+    if kept.is_some() {
+        return Ok(kept);
     }
-    let built = build(positions, indices, surfaces, seeds, job)?;
-    if let (Some(mesh), Some(dir), Some(file)) = (&built, dir, file) {
+    let built = make()?;
+    if let (Some(mesh), Some(slot)) = (&built, slot) {
         // Without a cache the next load builds the navmesh again, which is slower but works.
-        if write(&file, key, mesh).is_ok() {
-            trim(&dir, &file, MAX_FOLDER_BYTES);
-        }
+        let _ = slot.write(&encode(key, mesh));
     }
     Ok(built)
 }
@@ -86,38 +98,6 @@ fn encode(key: u64, mesh: &Navmesh) -> Vec<u8> {
     out
 }
 
-struct Reader<'a>(&'a [u8]);
-
-impl Reader<'_> {
-    fn take<const N: usize>(&mut self) -> Option<[u8; N]> {
-        let (head, rest) = self.0.split_first_chunk::<N>()?;
-        self.0 = rest;
-        Some(*head)
-    }
-
-    fn u32(&mut self) -> Option<u32> {
-        self.take().map(u32::from_le_bytes)
-    }
-
-    fn point(&mut self) -> Option<[f32; 3]> {
-        let p = [0; 3].map(|_| self.take().map(f32::from_le_bytes));
-        Some([p[0]?, p[1]?, p[2]?]).filter(|p| p.iter().all(|v| v.is_finite()))
-    }
-
-    // `n` items of `size` bytes each, read with `f`, when that many are left.
-    fn list<T>(
-        &mut self,
-        n: u32,
-        size: usize,
-        f: impl Fn(&mut Self) -> Option<T>,
-    ) -> Option<Vec<T>> {
-        if (n as usize).checked_mul(size)? > self.0.len() {
-            return None;
-        }
-        (0..n).map(|_| f(self)).collect()
-    }
-}
-
 fn decode(bytes: &[u8], key: u64) -> Option<Navmesh> {
     let mut r = Reader(bytes);
     if &r.take::<4>()? != MAGIC || r.u32()? != VERSION || r.take().map(u64::from_le_bytes)? != key {
@@ -161,59 +141,6 @@ fn decode(bytes: &[u8], key: u64) -> Option<Navmesh> {
                 && fits(p.first_triangle, p.triangles, mesh.indices.len() / 3)
         });
     sound.then_some(mesh)
-}
-
-fn read(file: &Path, key: u64) -> Option<Navmesh> {
-    if std::fs::metadata(file).ok()?.len() > MAX_FILE_BYTES {
-        return None;
-    }
-    let mesh = decode(&std::fs::read(file).ok()?, key)?;
-    // Marks it as just used, so trimming keeps it.
-    let _ = std::fs::File::options()
-        .append(true)
-        .open(file)
-        .and_then(|f| f.set_modified(std::time::SystemTime::now()));
-    Some(mesh)
-}
-
-// Written beside and then moved over the old file, so a crash never leaves half a file.
-fn write(file: &Path, key: u64, mesh: &Navmesh) -> Result<(), String> {
-    let bytes = encode(key, mesh);
-    if bytes.len() as u64 > MAX_FILE_BYTES {
-        return Err("the navmesh is too big to keep".to_owned());
-    }
-    let dir = file.parent().ok_or("no cache folder")?;
-    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-    let part = file.with_extension("bin.part");
-    std::fs::write(&part, bytes).map_err(|e| e.to_string())?;
-    std::fs::rename(&part, file).map_err(|e| e.to_string())
-}
-
-// Drops the files used least recently until the folder fits in `limit`, never `keep`.
-fn trim(dir: &Path, keep: &Path, limit: u64) {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return;
-    };
-    let mut files: Vec<(std::time::SystemTime, u64, PathBuf)> = entries
-        .filter_map(|e| {
-            let e = e.ok()?;
-            let path = e.path();
-            let meta = e.metadata().ok()?;
-            let ours = path.extension().is_some_and(|x| x == "bin" || x == "part");
-            (ours && meta.is_file()).then_some(())?;
-            Some((meta.modified().ok()?, meta.len(), path))
-        })
-        .collect();
-    let mut total: u64 = files.iter().map(|f| f.1).sum();
-    files.sort();
-    for (_, len, path) in files {
-        if total <= limit {
-            break;
-        }
-        if path != keep && std::fs::remove_file(&path).is_ok() {
-            total -= len;
-        }
-    }
 }
 
 #[cfg(test)]
@@ -270,37 +197,53 @@ mod tests {
     }
 
     #[test]
+    fn a_navmesh_is_built_once_and_again_when_its_file_is_no_good() {
+        let root = crate::cache::tests::scratch("navmesh-cache");
+        let slot = Slot::new(&root, NAVMESH, 128);
+        let builds = std::cell::Cell::new(0);
+        let load = |key| {
+            kept_or_built(Some(&slot), key, || {
+                builds.set(builds.get() + 1);
+                Ok(Some(sample()))
+            })
+            .unwrap()
+            .unwrap()
+        };
+        assert_eq!(load(1).polys, sample().polys);
+        assert_eq!(load(1).positions, sample().positions);
+        assert_eq!(builds.get(), 1, "the second load read the file");
+
+        load(2);
+        assert_eq!(builds.get(), 2, "other sources or seeds");
+
+        // Cut short, as a full disk or a crash in another program might leave it.
+        let whole = slot.read().unwrap();
+        std::fs::write(
+            root.join(NAVMESH).join("128.bin"),
+            &whole[..whole.len() / 2],
+        )
+        .unwrap();
+        assert_eq!(load(2).indices, sample().indices);
+        assert_eq!(builds.get(), 3);
+        assert_eq!(slot.read().unwrap(), whole, "and the file is whole again");
+
+        // A build that was stopped keeps nothing.
+        let stopped = kept_or_built(Some(&slot), 3, || Ok(None)).unwrap();
+        assert!(stopped.is_none());
+        assert_eq!(slot.read().unwrap(), whole);
+        // With no cache folder every load builds.
+        assert!(kept_or_built(None, 2, || Ok(Some(sample())))
+            .unwrap()
+            .is_some());
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
     fn the_key_follows_the_sources_and_seeds() {
         let k = key(1, &[]);
         assert_eq!(k, key(1, &[]));
         assert_ne!(k, key(2, &[]));
         assert_ne!(k, key(1, &[[1.0, 0.0, 0.0]]));
         assert_ne!(key(1, &[[1.0, 0.0, 0.0]]), key(1, &[[0.0, 1.0, 0.0]]));
-    }
-
-    #[test]
-    fn trimming_drops_the_oldest_files_first() {
-        let dir = std::env::temp_dir().join(format!("spawner-navmesh-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let start = std::time::SystemTime::now();
-        for (i, name) in ["old.bin", "new.bin", "keep.bin"].iter().enumerate() {
-            let f = dir.join(name);
-            std::fs::write(&f, [0u8; 100]).unwrap();
-            let when = start - std::time::Duration::from_secs(100 - i as u64 * 10);
-            std::fs::File::options()
-                .append(true)
-                .open(&f)
-                .unwrap()
-                .set_modified(when)
-                .unwrap();
-        }
-        std::fs::write(dir.join("notes.txt"), [0u8; 100]).unwrap();
-        trim(&dir, &dir.join("keep.bin"), 200);
-        let left: Vec<bool> = ["old.bin", "new.bin", "keep.bin", "notes.txt"]
-            .iter()
-            .map(|n| dir.join(n).exists())
-            .collect();
-        std::fs::remove_dir_all(&dir).unwrap();
-        assert_eq!(left, [false, true, true, true]);
     }
 }

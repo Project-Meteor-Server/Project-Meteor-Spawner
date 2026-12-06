@@ -32,7 +32,8 @@ The app opens Settings and asks where things are:
 
 To try the app without touching your server's files, point Regions at a copy of `Data/spawn_regions`.
 
-The app reads only the folders you give it and writes only region files. It never writes to the game folder.
+The app reads only the folders you give it. It writes only region files, and [what it keeps](#what-the-app-keeps)
+in the system cache folder. It never writes to the game folder.
 
 ## Folders from the environment
 
@@ -49,8 +50,9 @@ You can also set a folder with an environment variable. A folder saved in Settin
 
 The app replays the SQL files in memory, the way a fresh import would: the dumps in name order, then the seeds
 in `seed/`, leaving out rollbacks. It needs no database server. What it reads is kept in the system cache
-folder (`meteor-spawner/catalog.json`) and read again only when an SQL file changes. Each zone's navmesh is
-kept there too (`meteor-spawner/navmesh/`, held under 512 MB) and built again only when the game files the
-zone's collision comes from change, when its spawn points change, or when the app is updated.
+folder (`meteor-spawner/catalog.json`) and read again only when an SQL file changes. Each zone's collision and
+navmesh are kept there too (`meteor-spawner/collision/` and `meteor-spawner/navmesh/`, held under 512 MB
+together). The collision is read from the game again only when the game files it comes from change or the app
+is updated. The navmesh is built again only then, or when the zone's spawn points change.
 
 Next: [Controls](controls.md).

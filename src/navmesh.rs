@@ -236,6 +236,25 @@ pub struct Surfaces {
     bits: Vec<u8>,
 }
 
+impl Surfaces {
+    // The two lists, a byte a triangle each, as the collision cache keeps them.
+    pub fn parts(&self) -> (&[u8], &[u8]) {
+        (&self.areas, &self.bits)
+    }
+
+    // Put back from the cache. `None` when the lists don't pair up or hold what `surfaces`
+    // never gives.
+    pub fn from_parts(areas: Vec<u8>, bits: Vec<u8>) -> Option<Surfaces> {
+        let sound = areas.len() == bits.len()
+            && areas
+                .iter()
+                .all(|a| matches!(*a, NULL | GROUND | WATER | SKIP))
+            && bits.iter().all(|b| b & !(PROBED | ONE_WAY) == 0);
+        sound.then_some(Surfaces { areas, bits })
+    }
+}
+
+// The collision cache keeps what this gives: a change here must raise `zone::READING`.
 pub fn surfaces(soup: &Soup) -> Surfaces {
     let facts: Vec<Facts> = soup.groups.iter().map(Facts::of).collect();
     let mut classes: HashMap<(u32, u8), Class> = HashMap::new();
@@ -807,6 +826,15 @@ mod tests {
             groups: objects.iter().map(|o| group(o, 1)).collect(),
             ..Soup::default()
         }
+    }
+
+    #[test]
+    fn surfaces_from_the_cache_are_checked() {
+        let back = Surfaces::from_parts(vec![GROUND, SKIP], vec![PROBED, ONE_WAY]).unwrap();
+        assert_eq!(back.parts(), (&[GROUND, SKIP][..], &[PROBED, ONE_WAY][..]));
+        assert!(Surfaces::from_parts(vec![GROUND], vec![]).is_none());
+        assert!(Surfaces::from_parts(vec![7], vec![0]).is_none());
+        assert!(Surfaces::from_parts(vec![NULL], vec![4]).is_none());
     }
 
     #[test]

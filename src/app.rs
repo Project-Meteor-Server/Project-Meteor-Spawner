@@ -511,15 +511,15 @@ impl App {
             let mut surfaces = crate::navmesh::Surfaces::default();
             let mut sources = 0;
             let result = (|| {
-                let (soup, from) = crate::zone::collision(&game, &layouts, &job)?;
-                sources = from.key();
-                surfaces = crate::navmesh::surfaces(&soup);
+                let solid = crate::zone::cache::collision(zone.id, &game, &layouts, &job)?;
+                sources = solid.sources;
+                surfaces = solid.surfaces;
                 let doc = match regions.filter(|file| file.exists()) {
                     Some(file) => Doc::parse(&read_capped(&file, MAX_REGION_BYTES)?)
                         .map_err(|e| format!("{}: {e}", zone.region_file()))?,
                     None => Doc::empty(zone.id, &zone.name),
                 };
-                Ok((Arc::new(Ground::new(soup.positions, soup.indices)), doc))
+                Ok((Arc::new(Ground::new(solid.positions, solid.indices)), doc))
             })();
             let ground = result.as_ref().ok().map(|(g, _)| Arc::clone(g));
             send(Msg::Ground(id, result));

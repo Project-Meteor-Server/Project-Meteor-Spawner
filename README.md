@@ -24,8 +24,9 @@ what the server spawns.
 - **Small.** The release binary is under 6 MB. With a large zone open and drawn it uses about 230 MB of memory,
   and under 400 MB while it loads. An idle window uses no CPU.
 - **Offline.** It makes no network requests.
-- **Careful with your files.** It reads only the folders you give it and writes only region files. It never
-  writes to the game folder.
+- **Careful with your files.** It reads only the folders you give it. It writes only region files, and what it
+  keeps of a zone in the system cache folder so the zone opens faster next time. It never writes to the game
+  folder.
 - **Everywhere.** macOS, Windows and Linux, on x86-64 and arm64.
 
 To set it up and use it, read the [guide](docs/guide/README.md).

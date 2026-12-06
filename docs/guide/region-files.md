@@ -9,8 +9,9 @@ Each zone has one JSON file in the Regions folder, named after the zone: `128_se
 | `Ctrl+S` (`Cmd+S` on macOS)       | Save the zone's region file |
 | `Ctrl+Z` (`Cmd+Z` on macOS)       | Undo, up to 100 steps       |
 
-The app asks before it throws away changes you have not saved. It writes only region files, and only inside the
-Regions folder.
+The app asks before it throws away changes you have not saved. Apart from
+[what it keeps](getting-started.md#what-the-app-keeps) in the system cache folder, it writes only region files,
+and only inside the Regions folder.
 
 ## Shared with Meteor
 
