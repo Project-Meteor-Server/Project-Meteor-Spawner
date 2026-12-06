@@ -77,7 +77,7 @@ src/
                 card
     panels.rs   Header, tool and layer rail, region list, region properties, footer
     picker.rs   The class picker dialog
-    dialogs.rs  Settings page and the confirm dialog
+    dialogs.rs  Settings page, with its list of caches to clear, and the confirm dialog
   settings.rs   The four folders: saved settings, SPAWNER_* environment variables, workspace defaults
   data.rs       Zone and actor class catalog, legacy spawn points and the navmesh's seeds, built from
                 Meteor's SQL files and kept in the cache folder
@@ -92,7 +92,7 @@ src/
   job.rs        A load's steps and progress, stopping it when another load starts, and running a step's
                 work on every core
   cache.rs      What the collision and navmesh caches share: their folder, writing and reading a file, and
-                the size limit they keep to together
+                the size limit they keep to together. Also how much of each cache is kept, and clearing it
   navmesh.rs    Sorts collision into floor, wall and water and builds the navmesh's tiles, as navgen does
   navmesh/
     join.rs     Joins the tiles, adds drops off ledges and prunes what no seed reaches

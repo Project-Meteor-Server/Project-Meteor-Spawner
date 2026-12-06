@@ -80,6 +80,7 @@ impl App {
                 {
                     self.settings_draft = Some(self.settings.clone());
                     self.settings_error.clear();
+                    self.caches.stale = true;
                 }
                 let can_save = self.doc.is_some() && self.dirty;
                 let tip = format!("Save this zone's region file ({MOD}S)");

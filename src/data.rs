@@ -143,7 +143,7 @@ pub fn load(game: &Path, sql: &Path, job: &Job) -> Result<Catalog, String> {
     job.step(Step::Data);
     let files = sql_files(sql)?;
     let key = cache_key(game, sql, &files);
-    let cache = dirs::cache_dir().map(|d| d.join("meteor-spawner").join("catalog.json"));
+    let cache = crate::cache::root().map(|d| d.join(crate::cache::CATALOG));
     if let Some(catalog) = cache.as_deref().and_then(|f| read_cache(f, &key)) {
         return Ok(catalog);
     }

@@ -55,4 +55,7 @@ navmesh are kept there too (`meteor-spawner/collision/` and `meteor-spawner/navm
 together). The collision is read from the game again only when the game files it comes from change or the app
 is updated. The navmesh is built again only then, or when the zone's spawn points change.
 
+Settings lists the three under Caches, with how much of each is kept, and can clear one or all of them. Clearing
+is safe: what is cleared is read or built again the next time it is needed, and that one time is slower.
+
 Next: [Controls](controls.md).

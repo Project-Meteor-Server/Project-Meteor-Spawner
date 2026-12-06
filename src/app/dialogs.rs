@@ -1,15 +1,20 @@
 // The settings page and the "are you sure" dialog.
 
-use super::{App, Confirm, Pending};
+use super::{App, Confirm, Msg, Pending};
+use crate::cache::{self, Kept, KEPT};
 use crate::settings::{Folder, Settings, FOLDERS};
 use crate::theme::{self, icon, motion};
-use egui::{Align, CornerRadius, Key, Layout, Margin, RichText, Stroke, Ui, Vec2};
+use egui::{Align, Align2, CornerRadius, Key, Layout, Margin, RichText, Sense, Stroke, Ui, Vec2};
 use std::path::Path;
 
 const SETTINGS_WIDTH: f32 = 680.0;
 const FOLDERS_NOTE: &str =
-    "The app only reads inside these folders. It writes only region files, and a \
-                            copy of the server data in its cache folder.";
+    "The app only reads inside these folders. It writes only region files, and its \
+                            caches in the system cache folder.";
+const CACHES_NOTE: &str =
+    "What the app keeps so that it starts and opens zones faster. Clearing is safe: what \
+                           is cleared is read or built again the next time it is needed, and \
+                           that one time is slower.";
 const REDUCE_MOTION_NOTE: &str =
     "Things change at once instead of fading or sliding, and the camera jumps instead of flying.";
 const RELOAD_WARNING: &str =
@@ -88,6 +93,86 @@ fn folder_field(ui: &mut Ui, folder: &Folder, value: &mut String) {
     theme::hint(ui, folder.hint);
 }
 
+// What the Caches part of the settings page shows.
+#[derive(Default)]
+pub(super) struct Caches {
+    // Bytes kept of each kind, in `KEPT`'s order, once measured.
+    sizes: Option<[u64; 3]>,
+    // The sizes may have changed since they were measured.
+    pub(super) stale: bool,
+    // A measure or a clear is running.
+    busy: bool,
+    error: String,
+}
+
+impl Caches {
+    pub(super) fn measured(&mut self, sizes: [u64; 3], error: Option<String>) {
+        self.busy = false;
+        self.sizes = Some(sizes);
+        self.error = error.unwrap_or_default();
+    }
+}
+
+// A kind of cache as the page lists it: its name and what it holds.
+fn kept_words(kept: Kept) -> (&'static str, &'static str) {
+    match kept {
+        Kept::Catalog => (
+            "Server data",
+            "Zones, monsters and old spawn points, read from the SQL files.",
+        ),
+        Kept::Collision => (
+            "Collision",
+            "The ground and walls of each zone you have opened.",
+        ),
+        Kept::Navmesh => (
+            "Navmesh",
+            "Where monsters can walk in each zone you have opened.",
+        ),
+    }
+}
+
+// A cache's size as the page says it.
+fn size_text(bytes: u64) -> String {
+    if bytes == 0 {
+        return "Empty".to_owned();
+    }
+    let megabytes = bytes as f64 / f64::from(1u32 << 20);
+    format!("{:.1} MB", megabytes.max(0.1))
+}
+
+// One kind of cache: its name, how much of it is kept, what it is and a button that clears it.
+// True when the button was clicked.
+fn cache_row(ui: &mut Ui, kept: Kept, bytes: Option<u64>, ready: bool) -> bool {
+    const SIZE_WIDTH: f32 = 64.0;
+    let (name, what) = kept_words(kept);
+    let mut clear = false;
+    theme::field_row(ui, name, |ui| {
+        let size = bytes.map(size_text).unwrap_or_default();
+        let id = egui::Id::unique(("cache-size", name));
+        let shown = motion::appear(ui.ctx(), id, &size, motion::STATE);
+        let (rect, _) =
+            ui.allocate_exact_size(Vec2::new(SIZE_WIDTH, theme::FIELD_H), Sense::hover());
+        ui.painter().text(
+            rect.left_center(),
+            Align2::LEFT_CENTER,
+            size,
+            theme::mono(theme::FS_XS),
+            theme::TEXT.gamma_multiply(shown),
+        );
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            let full = bytes.is_some_and(|bytes| bytes > 0);
+            clear = theme::small(ui, "Clear", ready && full).clicked();
+            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                let what = RichText::new(what)
+                    .size(theme::FS_SM)
+                    .color(theme::TEXT_FAINT);
+                ui.add(egui::Label::new(what).truncate());
+            });
+        });
+    });
+    clear
+}
+
 impl App {
     pub(super) fn settings_page(&mut self, ui: &mut Ui, shown: f32) {
         let Some(mut draft) = self.settings_draft.clone() else {
@@ -110,6 +195,8 @@ impl App {
                         folder_fields(ui, &mut draft);
                         ui.add_space(20.0);
                         self.motion_switch(ui);
+                        ui.add_space(20.0);
+                        self.caches_section(ui);
                         ui.add_space(20.0);
                         let (saved, cancelled) = self.settings_buttons(ui, &draft);
                         save = saved;
@@ -141,6 +228,56 @@ impl App {
             motion::set_reduced(ui.ctx(), self.prefs.reduce_motion);
         }
         theme::hint(ui, REDUCE_MOTION_NOTE);
+    }
+
+    fn caches_section(&mut self, ui: &mut Ui) {
+        if (self.caches.sizes.is_none() || self.caches.stale) && !self.caches.busy {
+            self.tidy_caches(ui.ctx(), Vec::new());
+        }
+        let (sizes, ready) = (self.caches.sizes, !self.caches.busy);
+        let mut clear = None;
+        ui.horizontal(|ui| {
+            let heading = RichText::new("Caches")
+                .size(theme::FS_LG)
+                .color(theme::TEXT_STRONG)
+                .strong();
+            ui.label(heading);
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let any = sizes.is_some_and(|sizes| sizes.iter().any(|&bytes| bytes > 0));
+                if theme::small(ui, "Clear all", ready && any).clicked() {
+                    clear = Some(KEPT.to_vec());
+                }
+            });
+        });
+        theme::hint(ui, CACHES_NOTE);
+        ui.add_space(4.0);
+        for (at, &kept) in KEPT.iter().enumerate() {
+            if cache_row(ui, kept, sizes.map(|sizes| sizes[at]), ready) {
+                clear = Some(vec![kept]);
+            }
+        }
+        let error = &self.caches.error;
+        theme::problem(ui, "caches", !error.is_empty(), error, 0.0);
+        if let Some(kinds) = clear {
+            self.tidy_caches(ui.ctx(), kinds);
+        }
+    }
+
+    // Clears these kinds of cache, then measures what is kept. Off the main thread: the
+    // folder may be on a slow disk.
+    fn tidy_caches(&mut self, ctx: &egui::Context, clear: Vec<Kept>) {
+        self.caches.stale = false;
+        let Some(root) = cache::root() else {
+            self.caches.sizes = Some([0; 3]);
+            return;
+        };
+        self.caches.busy = true;
+        let (tx, ctx) = (self.tx.clone(), ctx.clone());
+        std::thread::spawn(move || {
+            let error = cache::clear(&root, &clear).err();
+            let _ = tx.send(Msg::Caches(cache::sizes(&root), error));
+            ctx.request_repaint();
+        });
     }
 
     // What is wrong, if anything, then Cancel and Save. Returns which of the two was clicked.
@@ -232,5 +369,19 @@ impl App {
                 self.run(ctx, then);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sizes_are_said_in_megabytes() {
+        assert_eq!(size_text(0), "Empty");
+        assert_eq!(size_text(1), "0.1 MB");
+        assert_eq!(size_text(653_657), "0.6 MB");
+        assert_eq!(size_text(19_642_572), "18.7 MB");
+        assert_eq!(size_text(512 << 20), "512.0 MB");
     }
 }

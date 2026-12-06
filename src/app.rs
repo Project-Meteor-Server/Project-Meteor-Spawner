@@ -141,6 +141,9 @@ enum Msg {
     Drawn(u64, Result<Scene, String>),
     // The last message of a zone load.
     Navmesh(u64, Result<Walkable, String>),
+    // How many bytes of each kind the cache folder holds, and what went wrong clearing it. Not
+    // part of a load.
+    Caches([u64; 3], Option<String>),
 }
 
 // The navmesh as it is drawn: what can be reached, with water and the ground monsters avoid
@@ -282,6 +285,7 @@ pub struct App {
     confirm: Option<Confirm>,
     settings_draft: Option<Settings>,
     settings_error: String,
+    caches: dialogs::Caches,
     quitting: bool,
 }
 
@@ -356,6 +360,7 @@ impl App {
             scene_stale: true,
             confirm: None,
             settings_error: String::new(),
+            caches: dialogs::Caches::default(),
             quitting: false,
         };
         app.load_catalog(&cc.egui_ctx);
@@ -564,8 +569,11 @@ impl App {
 
     fn poll_loader(&mut self, ctx: &egui::Context) {
         while let Ok(msg) = self.rx.try_recv() {
+            // A load may have just written to the cache folder.
+            self.caches.stale |= !matches!(msg, Msg::Progress(..) | Msg::Caches(..));
             let current = self.loading.as_ref().map(|l| l.id);
             match msg {
+                Msg::Caches(sizes, error) => self.caches.measured(sizes, error),
                 Msg::Progress(id, status) if Some(id) == current => self.card.status = status,
                 Msg::Catalog(id, result) if Some(id) == current => self.show_catalog(ctx, result),
                 Msg::Ground(id, result) if Some(id) == current => self.show_ground(result),

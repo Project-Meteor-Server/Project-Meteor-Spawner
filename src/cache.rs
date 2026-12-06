@@ -1,16 +1,86 @@
 // What the caches of built zones share: where their files live, how one is written and read back,
-// and the limit on how much they hold together. Everything is written inside the app's folder in
-// the system cache folder and nowhere else.
+// and the limit on how much they hold together. Also how much of each kind the app keeps, and
+// clearing it. Everything is written inside the app's folder in the system cache folder and
+// nowhere else.
 
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
+pub const CATALOG: &str = "catalog.json";
+// The catalog while it is being written.
+const CATALOG_PART: &str = "catalog.json.part";
 pub const COLLISION: &str = "collision";
 pub const NAVMESH: &str = "navmesh";
-// The folders that share the limit.
-const FOLDERS: [&str; 2] = [COLLISION, NAVMESH];
 const MAX_FILE_BYTES: u64 = 256 << 20;
 const MAX_BYTES: u64 = 512 << 20;
+
+// The kinds of thing the app keeps: what it read from the server data, and each zone's
+// collision and navmesh.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kept {
+    Catalog,
+    Collision,
+    Navmesh,
+}
+
+pub const KEPT: [Kept; 3] = [Kept::Catalog, Kept::Collision, Kept::Navmesh];
+// The kinds that share the size limit.
+const LIMITED: [Kept; 2] = [Kept::Collision, Kept::Navmesh];
+
+impl Kept {
+    // Its files, and the ones a write of it was stopped half way through, each with when it
+    // was last used and its length. Anything else in the folder is not ours and is left out.
+    fn files(self, root: &Path) -> Vec<(SystemTime, u64, PathBuf)> {
+        let zone_file = |p: &Path| p.extension().is_some_and(|x| x == "bin" || x == "part");
+        let catalog = |p: &Path| {
+            p.file_name()
+                .is_some_and(|n| n == CATALOG || n == CATALOG_PART)
+        };
+        let (dir, ours): (PathBuf, &dyn Fn(&Path) -> bool) = match self {
+            Kept::Catalog => (root.to_owned(), &catalog),
+            Kept::Collision => (root.join(COLLISION), &zone_file),
+            Kept::Navmesh => (root.join(NAVMESH), &zone_file),
+        };
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return Vec::new();
+        };
+        entries
+            .filter_map(|e| {
+                let e = e.ok()?;
+                let path = e.path();
+                let meta = e.metadata().ok()?;
+                (ours(&path) && meta.is_file()).then_some(())?;
+                Some((meta.modified().ok()?, meta.len(), path))
+            })
+            .collect()
+    }
+}
+
+// How many bytes of each kind are kept, in `KEPT`'s order.
+pub fn sizes(root: &Path) -> [u64; 3] {
+    KEPT.map(|kept| kept.files(root).iter().map(|f| f.1).sum())
+}
+
+// Deletes what is kept of these kinds and nothing else.
+pub fn clear(root: &Path, kinds: &[Kept]) -> Result<(), String> {
+    let files = kinds.iter().flat_map(|kept| kept.files(root));
+    delete(files.map(|file| file.2))
+}
+
+// Every file is tried; the first that would not go is the error.
+fn delete(files: impl Iterator<Item = PathBuf>) -> Result<(), String> {
+    let mut failed = Ok(());
+    for file in files {
+        let gone = match std::fs::remove_file(&file) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                Err(format!("{} could not be deleted: {e}", file.display()))
+            }
+            _ => Ok(()),
+        };
+        failed = failed.and(gone);
+    }
+    failed
+}
 
 // The app's folder in the system cache folder, where there is one.
 pub fn root() -> Option<PathBuf> {
@@ -64,19 +134,7 @@ impl Slot<'_> {
 
 // Drops the files used least recently until the folders fit in `limit` together, never `keep`.
 fn trim(root: &Path, keep: &Path, limit: u64) {
-    let mut files: Vec<(SystemTime, u64, PathBuf)> = FOLDERS
-        .iter()
-        .filter_map(|folder| std::fs::read_dir(root.join(folder)).ok())
-        .flatten()
-        .filter_map(|e| {
-            let e = e.ok()?;
-            let path = e.path();
-            let meta = e.metadata().ok()?;
-            let ours = path.extension().is_some_and(|x| x == "bin" || x == "part");
-            (ours && meta.is_file()).then_some(())?;
-            Some((meta.modified().ok()?, meta.len(), path))
-        })
-        .collect();
+    let mut files: Vec<_> = LIMITED.iter().flat_map(|kept| kept.files(root)).collect();
     let mut total: u64 = files.iter().map(|f| f.1).sum();
     files.sort();
     for (_, len, path) in files {
@@ -224,6 +282,117 @@ pub mod tests {
         std::fs::remove_dir_all(&root).unwrap();
         assert_eq!((collision, navmesh), (100, 200));
         assert!(kept, "the files used last are the ones left");
+    }
+
+    // A cache folder with something of every kind in it, and things that are not the app's.
+    fn filled(name: &str) -> PathBuf {
+        let root = scratch(name);
+        let files = [
+            ("catalog.json", 10),
+            ("catalog.json.part", 1),
+            ("state.json", 5),
+            ("collision/128.bin", 20),
+            ("collision/133.bin.part", 2),
+            ("collision/notes.txt", 5),
+            ("navmesh/128.bin", 30),
+            ("navmesh/133.bin", 3),
+            ("navmesh/kept/128.bin", 5),
+            ("WebKit/128.bin", 5),
+        ];
+        for (file, len) in files {
+            let file = root.join(file);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, vec![0u8; len]).unwrap();
+        }
+        root
+    }
+
+    fn left(root: &Path) -> Vec<String> {
+        let mut found = Vec::new();
+        let mut dirs = vec![root.to_owned()];
+        while let Some(dir) = dirs.pop() {
+            for e in std::fs::read_dir(&dir).unwrap() {
+                let path = e.unwrap().path();
+                if path.is_dir() {
+                    dirs.push(path);
+                } else {
+                    let name = path.strip_prefix(root).unwrap().to_string_lossy();
+                    found.push(name.replace('\\', "/"));
+                }
+            }
+        }
+        found.sort();
+        found
+    }
+
+    #[test]
+    fn sizes_count_only_what_the_app_keeps() {
+        let root = filled("cache-sizes");
+        let found = sizes(&root);
+        std::fs::remove_dir_all(&root).unwrap();
+        assert_eq!(found, [11, 22, 33]);
+        assert_eq!(sizes(&root), [0, 0, 0], "no folder is an empty cache");
+    }
+
+    #[test]
+    fn clearing_one_kind_leaves_the_others_and_what_is_not_ours() {
+        let root = filled("cache-clear-one");
+        clear(&root, &[Kept::Collision]).unwrap();
+        let (after, found) = (sizes(&root), left(&root));
+        std::fs::remove_dir_all(&root).unwrap();
+        assert_eq!(after, [11, 0, 33]);
+        assert!(found.contains(&"collision/notes.txt".to_owned()));
+        assert!(!found.contains(&"collision/128.bin".to_owned()));
+    }
+
+    #[test]
+    fn clearing_everything_leaves_only_what_is_not_ours() {
+        let root = filled("cache-clear-all");
+        clear(&root, &KEPT).unwrap();
+        // Clearing what is already empty, or was never there, is not an error.
+        clear(&root, &KEPT).unwrap();
+        let (after, found) = (sizes(&root), left(&root));
+        std::fs::remove_dir_all(&root).unwrap();
+        clear(&root, &KEPT).unwrap();
+        assert_eq!(after, [0, 0, 0]);
+        let want = [
+            "WebKit/128.bin",
+            "collision/notes.txt",
+            "navmesh/kept/128.bin",
+            "state.json",
+        ];
+        assert_eq!(found, want);
+    }
+
+    #[test]
+    fn a_folder_named_like_a_cache_file_is_left_alone() {
+        let root = filled("cache-clear-folder");
+        std::fs::remove_file(root.join("navmesh/133.bin")).unwrap();
+        std::fs::create_dir_all(root.join("navmesh/133.bin")).unwrap();
+        clear(&root, &KEPT).unwrap();
+        let after = sizes(&root);
+        let kept = root.join("navmesh/133.bin").is_dir();
+        std::fs::remove_dir_all(&root).unwrap();
+        assert_eq!(after, [0, 0, 0]);
+        assert!(kept);
+    }
+
+    #[test]
+    fn a_file_that_will_not_go_is_named_and_the_rest_still_goes() {
+        let root = filled("cache-clear-stuck");
+        // Deleting a folder as a file fails on every system.
+        let stuck = root.join("navmesh");
+        let files = [
+            root.join("gone-already.bin"),
+            stuck.clone(),
+            root.join("catalog.json"),
+        ];
+        let result = delete(files.into_iter());
+        let catalog = root.join("catalog.json").exists();
+        std::fs::remove_dir_all(&root).unwrap();
+        let error = result.unwrap_err();
+        assert!(error.starts_with(&stuck.display().to_string()), "{error}");
+        assert!(!catalog, "the file after the one that failed still went");
     }
 
     #[test]
