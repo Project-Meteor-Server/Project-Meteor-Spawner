@@ -89,7 +89,8 @@ src/
                 with no region yet
   under.rs      What the pointer is over in the 3D view: a corner or edge dot, a region, the nearest
                 legacy spawn
-  job.rs        A load's steps and progress, and stopping it when another load starts
+  job.rs        A load's steps and progress, stopping it when another load starts, and running a step's
+                work on every core
   navmesh.rs    Sorts collision into floor, wall and water and builds the navmesh's tiles, as navgen does
   navmesh/
     join.rs     Joins the tiles, adds drops off ledges and prunes what no seed reaches

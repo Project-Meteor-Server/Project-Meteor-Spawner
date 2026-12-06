@@ -706,28 +706,33 @@ impl Kit {
                 })
             });
         }
-        let mut pipelines = Vec::new();
+        // Each program the parts use, once for every way it is drawn.
+        let mut programs: Vec<(usize, Surface)> = Vec::new();
         let mut built: HashMap<(usize, Surface), usize> = HashMap::new();
+        for part in &zone.parts {
+            built.entry((part.shader, part.surface)).or_insert_with(|| {
+                programs.push((part.shader, part.surface));
+                programs.len() - 1
+            });
+        }
+        // The GPU's compiler takes far longer over these than anything else in a load does, so
+        // they are made on every core at once.
+        let pipelines: Vec<Option<wgpu::RenderPipeline>> = job
+            .each(Step::Programs, &programs, |&(shader, surface)| {
+                let shader = zone.shaders.get(shader)?;
+                self.pipeline(device, shader, surface, layouts.get(&shader.textures)?)
+            })
+            .into_iter()
+            .map(Option::flatten)
+            .collect();
         let placements = std::mem::take(&mut zone.placements);
         let spheres = std::mem::take(&mut zone.spheres);
         let (rows, shown) = upload_rows(device, &placements);
         let mut skipped = 0;
-        let total = zone.parts.len();
-        let mut parts = Vec::with_capacity(total);
-        for (n, part) in std::mem::take(&mut zone.parts).into_iter().enumerate() {
-            if n % 32 == 0 {
-                job.count(Step::Programs, n, total);
-            }
+        let mut parts = Vec::with_capacity(zone.parts.len());
+        for part in std::mem::take(&mut zone.parts) {
             let shader = &zone.shaders[part.shader];
-            let pipeline = *built.entry((part.shader, part.surface)).or_insert_with(|| {
-                pipelines.push(self.pipeline(
-                    device,
-                    shader,
-                    part.surface,
-                    &layouts[&shader.textures],
-                ));
-                pipelines.len() - 1
-            });
+            let pipeline = built[&(part.shader, part.surface)];
             if pipelines[pipeline].is_none() {
                 skipped += 1;
                 continue;

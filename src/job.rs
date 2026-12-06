@@ -2,8 +2,8 @@
 // far through that step it is, and whether the person has moved on, so it should stop and free
 // what it read.
 
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Step {
@@ -106,6 +106,51 @@ impl Job {
             (self.report)(Status { step, done, total });
         }
     }
+
+    // The same job, but silent until `open` is set. For work that runs beside the step the
+    // loading card is showing. Cancelling either one cancels both.
+    pub fn held(&self, open: Arc<AtomicBool>) -> Job {
+        let report = Arc::clone(&self.report);
+        Job {
+            cancelled: Arc::clone(&self.cancelled),
+            report: Arc::new(move |status| {
+                if open.load(Ordering::Relaxed) {
+                    report(status);
+                }
+            }),
+        }
+    }
+
+    // Does `work` to every item, on all cores, and gives the results back in the items' order,
+    // counting them off as `step`. An item not reached before the job was cancelled is `None`.
+    pub fn each<T: Sync, R: Send>(
+        &self,
+        step: Step,
+        items: &[T],
+        work: impl Fn(&T) -> R + Sync,
+    ) -> Vec<Option<R>> {
+        let next = AtomicUsize::new(0);
+        let made: Mutex<(Vec<Option<R>>, usize)> =
+            Mutex::new((items.iter().map(|_| None).collect(), 0));
+        let cores = std::thread::available_parallelism().map_or(1, usize::from);
+        std::thread::scope(|scope| {
+            for _ in 0..cores.min(items.len()) {
+                scope.spawn(|| loop {
+                    let at = next.fetch_add(1, Ordering::Relaxed);
+                    let Some(item) = items.get(at).filter(|_| !self.cancelled()) else {
+                        break;
+                    };
+                    let result = work(item);
+                    let mut made = made.lock().unwrap_or_else(PoisonError::into_inner);
+                    made.0[at] = Some(result);
+                    made.1 += 1;
+                    // Counted under the lock, so the counts arrive in order.
+                    self.count(step, made.1, items.len());
+                });
+            }
+        });
+        made.into_inner().unwrap_or_else(PoisonError::into_inner).0
+    }
 }
 
 #[cfg(test)]
@@ -141,5 +186,59 @@ mod tests {
         job.step(Step::Layout);
         assert!(job.cancelled());
         assert_eq!(*seen.lock().unwrap(), vec![Step::Collision]);
+    }
+
+    #[test]
+    fn work_on_all_cores_comes_back_in_order_and_is_counted() {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let job = Job::new({
+            let seen = Arc::clone(&seen);
+            move |s: Status| seen.lock().unwrap().push((s.step, s.done, s.total))
+        });
+        let items: Vec<usize> = (0..100).collect();
+        let doubled = job.each(Step::Programs, &items, |n| n * 2);
+        let want: Vec<Option<usize>> = items.iter().map(|n| Some(n * 2)).collect();
+        assert_eq!(doubled, want);
+        let want: Vec<_> = (1..=100).map(|n| (Step::Programs, n, 100)).collect();
+        assert_eq!(*seen.lock().unwrap(), want);
+        assert!(job.each(Step::Programs, &[], |n: &usize| *n).is_empty());
+    }
+
+    #[test]
+    fn work_stops_once_the_job_is_cancelled() {
+        let job = Job::new(|_| {});
+        let items: Vec<usize> = (0..1000).collect();
+        // The first item cancels the job; the others wait for that, so none is done before it.
+        let got = job.each(Step::Programs, &items, |&n| {
+            if n == 0 {
+                job.cancel();
+            }
+            while !job.cancelled() {
+                std::thread::yield_now();
+            }
+            n
+        });
+        assert_eq!(got.len(), items.len());
+        assert_eq!(got[0], Some(0));
+        assert!(got.iter().flatten().count() < items.len());
+        assert!(got.iter().flatten().all(|&n| got[n] == Some(n)));
+    }
+
+    #[test]
+    fn a_held_job_is_silent_until_it_is_let_go() {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let job = Job::new({
+            let seen = Arc::clone(&seen);
+            move |s: Status| seen.lock().unwrap().push(s.done)
+        });
+        let open = Arc::new(AtomicBool::new(false));
+        let held = job.held(Arc::clone(&open));
+        held.count(Step::Navmesh, 1, 9);
+        job.count(Step::Parts, 2, 9);
+        open.store(true, Ordering::Relaxed);
+        held.count(Step::Navmesh, 3, 9);
+        assert_eq!(*seen.lock().unwrap(), vec![2, 3]);
+        held.cancel();
+        assert!(job.cancelled(), "the two share one stop switch");
     }
 }

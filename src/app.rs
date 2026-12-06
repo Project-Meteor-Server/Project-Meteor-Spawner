@@ -27,6 +27,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Arc;
 
@@ -523,27 +524,38 @@ impl App {
             let Some(ground) = ground.filter(|_| !job.cancelled()) else {
                 return;
             };
-            let mut upload = |image: crate::zone::Image| kit.image(&device, &queue, &image);
-            let drawn = crate::zone::load(&game, &layouts, &job, &mut upload)
-                .map(|parts| kit.build(&device, parts, &job));
-            if job.cancelled() {
-                return;
-            }
-            send(Msg::Drawn(id, drawn));
-            job.step(Step::Navmesh);
-            let built = crate::navmesh::load_or_build(
-                zone.id,
-                &ground.positions,
-                &ground.indices,
-                &surfaces,
-                &seeds,
-                &job,
-            );
-            match built {
-                Ok(Some(mesh)) => send(Msg::Navmesh(id, Ok(Walkable::new(&mesh)))),
-                Ok(None) => {}
-                Err(e) => send(Msg::Navmesh(id, Err(e))),
-            }
+            // The navmesh is built beside the map. The loading card follows the map, and the
+            // navmesh once the map is drawn.
+            let map_drawn = Arc::new(AtomicBool::new(false));
+            let beside = job.held(Arc::clone(&map_drawn));
+            std::thread::scope(|scope| {
+                let navmesh = scope.spawn(|| {
+                    let built = crate::navmesh::load_or_build(
+                        zone.id,
+                        &ground.positions,
+                        &ground.indices,
+                        &surfaces,
+                        &seeds,
+                        &beside,
+                    );
+                    built.map(|mesh| mesh.map(|mesh| Walkable::new(&mesh)))
+                });
+                let mut upload = |image: crate::zone::Image| kit.image(&device, &queue, &image);
+                let drawn = crate::zone::load(&game, &layouts, &job, &mut upload)
+                    .map(|parts| kit.build(&device, parts, &job));
+                if job.cancelled() {
+                    return;
+                }
+                send(Msg::Drawn(id, drawn));
+                job.step(Step::Navmesh);
+                map_drawn.store(true, Ordering::Relaxed);
+                match navmesh.join() {
+                    Ok(Ok(Some(walkable))) => send(Msg::Navmesh(id, Ok(walkable))),
+                    Ok(Ok(None)) => {}
+                    Ok(Err(e)) => send(Msg::Navmesh(id, Err(e))),
+                    Err(_) => send(Msg::Navmesh(id, Err("its build stopped early".to_owned()))),
+                }
+            });
         });
     }
 
