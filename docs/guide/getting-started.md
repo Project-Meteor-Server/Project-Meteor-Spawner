@@ -2,14 +2,38 @@
 
 ## What you need
 
-- **Rust 1.95 or newer.**
 - **Your own copy of FINAL FANTASY XIV 1.23b.** The app ships no game data.
 - **A Project Meteor checkout,** for its `Data/sql` and `Data/spawn_regions` folders.
-- **On Linux:** `libxkbcommon-dev`, `libwayland-dev` and `pkg-config`.
 
 The app is built and tested on macOS. Windows and Linux share the code but have had less testing.
 
-## Build and run
+## Download
+
+Get the file for your system from the
+[latest release](https://github.com/Project-Meteor-Server/Project-Meteor-Spawner/releases/latest), unpack it
+and start the app inside.
+
+| System               | File                                           |
+| -------------------- | ---------------------------------------------- |
+| macOS, Apple silicon | `meteor-spawner-<version>-macos-arm64.zip`     |
+| macOS, Intel         | `meteor-spawner-<version>-macos-x86_64.zip`    |
+| Windows, x86-64      | `meteor-spawner-<version>-windows-x86_64.zip`  |
+| Windows, arm64       | `meteor-spawner-<version>-windows-arm64.zip`   |
+| Linux, x86-64        | `meteor-spawner-<version>-linux-x86_64.tar.gz` |
+| Linux, arm64         | `meteor-spawner-<version>-linux-arm64.tar.gz`  |
+
+`SHA256SUMS` in the release lists a checksum for each file.
+
+The downloads are not signed with an Apple or Microsoft developer certificate, so the system asks before it
+runs them the first time:
+
+- **macOS** (11 or newer): open the app once and close the warning. Then choose Open Anyway under System
+  Settings > Privacy & Security.
+- **Windows:** when SmartScreen stops the app, choose More info, then Run anyway.
+
+## Build it yourself
+
+You need Rust 1.95 or newer. On Linux you also need `libxkbcommon-dev`, `libwayland-dev` and `pkg-config`.
 
 ```bash
 cargo run                # debug build

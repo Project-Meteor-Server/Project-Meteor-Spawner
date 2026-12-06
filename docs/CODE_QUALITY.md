@@ -211,9 +211,30 @@ The CI workflow ([`.github/workflows/ci.yml`](../.github/workflows/ci.yml)) runs
 - **Checks** (Linux): `cargo fmt`, Clippy, `cargo test` and `cargo deny`.
 - **Build** on macOS, Windows and Linux (x86_64 and arm64): a debug build of the app.
 
+The release workflow ([`.github/workflows/release.yml`](../.github/workflows/release.yml)) runs when a version
+tag is pushed. It makes a release build for macOS, Windows and Linux, each on x86_64 and arm64, and packs it
+with the licenses: an app in a zip for macOS, a zip for Windows, a `tar.gz` for Linux. It then makes a draft
+release holding the six downloads and their checksums. A pull request that changes the workflow or
+`packaging/` runs the same builds and keeps the downloads on the run, without a release.
+
 ## Before a release
 
 - `cargo deny check` passes with no new ignores.
 - The app builds on all three platforms.
 - The release binary is no bigger than the last release, or the growth is explained (see
   [Size and memory](#size-and-memory)).
+
+## Making a release
+
+1. Set `version` in `Cargo.toml`, run `cargo check` so `Cargo.lock` follows, and merge that through a pull
+   request.
+2. Tag the merged commit on `main` with the same version and push the tag:
+
+   ```bash
+   git tag v1.0.0
+   git push origin v1.0.0
+   ```
+
+   The workflow stops if the tag and `Cargo.toml` disagree.
+3. When the workflow is done, open the draft under Releases. Try the downloads, write the notes and publish
+   it. Nobody else sees the release until you do.
