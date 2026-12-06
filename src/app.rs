@@ -3,6 +3,7 @@
 mod dialogs;
 mod overlay;
 mod panels;
+mod picker;
 mod scene;
 mod viewport;
 
@@ -13,6 +14,7 @@ use crate::ground::Ground;
 use crate::job::{Job, Status, Step};
 use crate::list::{Order, Show};
 use crate::navmesh::Floor;
+use crate::pick::{self, Target};
 use crate::regions::{centroid, Doc, Region};
 use crate::settings::{self, Settings};
 use crate::theme::{self, motion};
@@ -91,19 +93,6 @@ impl Prefs {
 enum Tool {
     Select,
     Draw,
-}
-
-#[derive(Clone, Copy, PartialEq)]
-enum LeftTab {
-    Regions,
-    Classes,
-}
-
-#[derive(Clone, Copy, PartialEq)]
-enum Scope {
-    Pools,
-    Nm,
-    All,
 }
 
 enum Drag {
@@ -259,7 +248,11 @@ pub struct App {
     dirty: bool,
     history: Vec<Doc>,
     selected: Option<String>,
+    // The class new regions are drawn with.
     class_id: Option<u32>,
+    // Classes picked since the app started, the last one first.
+    recent: Vec<u32>,
+    picker: Option<picker::Picker>,
     tool: Tool,
     draft: Vec<Vec3>,
     hover: Option<Vec3>,
@@ -273,13 +266,10 @@ pub struct App {
     drag: Option<Drag>,
     // The region whose fields are being typed in, so the whole run is one undo step.
     editing: Option<String>,
-    left_tab: LeftTab,
     region_filter: String,
     region_show: Show,
     // Classes whose regions are folded away in the list.
     folded: HashSet<u32>,
-    class_filter: String,
-    class_scope: Scope,
     status: String,
     camera: Camera,
     flight: Option<Flight>,
@@ -342,6 +332,8 @@ impl App {
             history: Vec::new(),
             selected: None,
             class_id: None,
+            recent: Vec::new(),
+            picker: None,
             tool: Tool::Select,
             draft: Vec::new(),
             hover: None,
@@ -351,12 +343,9 @@ impl App {
             bar: None,
             drag: None,
             editing: None,
-            left_tab: LeftTab::Regions,
             region_filter: String::new(),
             region_show: Show::All,
             folded: HashSet::new(),
-            class_filter: String::new(),
-            class_scope: Scope::Pools,
             status: String::new(),
             camera,
             flight: None,
@@ -472,6 +461,7 @@ impl App {
         self.dirty = false;
         self.history.clear();
         self.selected = None;
+        self.picker = None;
         self.draft.clear();
         self.hover = None;
         self.handle = None;
@@ -747,7 +737,7 @@ impl App {
             return;
         }
         let Some(class) = self.picked_class().cloned() else {
-            self.status = "Pick an actor class first (Actor classes tab)".into();
+            self.status = "Pick an actor class first (C)".into();
             return;
         };
         let ys = self.draft.iter().map(|p| f64::from(p.y));
@@ -764,7 +754,7 @@ impl App {
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_millis());
         let count = self.doc.as_ref().map_or(0, |d| d.regions.len());
-        let region = Region::new(
+        let mut region = Region::new(
             format!("r{millis:x}{count:x}"),
             &class.name,
             class.id,
@@ -772,6 +762,9 @@ impl App {
             polygon,
             y_range,
         );
+        let legacy = self.catalog.legacy.get(&self.zone_id);
+        let here = pick::here(legacy.map_or(&[], Vec::as_slice), &[]);
+        [region.min_level, region.max_level] = pick::start_levels(here.get(&class.id));
         self.record();
         self.status = format!("Added {} region", region.name);
         self.selected = Some(region.id.clone());
@@ -886,12 +879,30 @@ impl App {
         }
     }
 
+    // With no class yet the picker comes first, and picking starts the drawing.
+    fn start_draw(&mut self) {
+        if self.picked_class().is_some() {
+            self.set_tool(Tool::Draw);
+        } else {
+            self.open_picker(Target::NewRegion);
+        }
+    }
+
+    // C: the class of the selected region, or else the class regions are drawn with.
+    fn change_class(&mut self) {
+        let target = match (self.tool, &self.selected) {
+            (Tool::Select, Some(id)) => Target::Class(id.clone()),
+            _ => Target::NewRegion,
+        };
+        self.open_picker(target);
+    }
+
     fn shortcuts(&mut self, ctx: &egui::Context) {
-        if self.confirm.is_some() || self.settings_draft.is_some() {
+        if self.confirm.is_some() || self.settings_draft.is_some() || self.picking() {
             return;
         }
         let typing = ctx.text_edit_focused();
-        let (save, undo, enter, escape, backspace, f, r, slash) = ctx.input(|i| {
+        let (save, undo, enter, escape, backspace, f, r, c, slash) = ctx.input(|i| {
             let plain = !i.modifiers.command && !i.modifiers.ctrl;
             // A held key repeats; only the first press should toggle a tool.
             let tapped = |key: Key| {
@@ -913,6 +924,7 @@ impl App {
                 i.key_pressed(Key::Backspace),
                 plain && tapped(Key::F),
                 plain && tapped(Key::R),
+                plain && tapped(Key::C),
                 plain && tapped(Key::Slash),
             )
         });
@@ -942,20 +954,23 @@ impl App {
             if let Some(id) = self.selected.clone() {
                 self.frame_region(&id);
             }
-        } else if r && (self.tool == Tool::Draw || self.class_id.is_some()) {
-            self.set_tool(if self.tool == Tool::Draw {
-                Tool::Select
-            } else {
-                Tool::Draw
-            });
+        } else if r && self.tool == Tool::Draw {
+            self.set_tool(Tool::Select);
+        } else if r {
+            self.start_draw();
+        } else if c {
+            self.change_class();
         } else if slash && self.doc.as_ref().is_some_and(|d| !d.regions.is_empty()) {
-            self.left_tab = LeftTab::Regions;
             ctx.memory_mut(|m| m.request_focus(panels::region_filter_id()));
             // The key's own character would otherwise be typed into the filter.
             ctx.input_mut(|i| {
                 i.events
                     .retain(|e| !matches!(e, egui::Event::Text(t) if t == "/"));
             });
+        }
+        if self.picking() {
+            // The key that opened the picker would otherwise be typed into its search.
+            ctx.input_mut(|i| i.events.retain(|e| !matches!(e, egui::Event::Text(_))));
         }
     }
 }
@@ -1149,6 +1164,7 @@ impl eframe::App for App {
                 });
             egui::CentralPanel::no_frame().show(ui, |ui| self.viewport(ui));
         }
+        self.picker_dialog(&ctx);
         self.confirm_dialog(&ctx);
 
         if self.prefs != self.saved_prefs && !ctx.input(|i| i.pointer.any_down()) {

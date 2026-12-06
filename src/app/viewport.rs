@@ -129,7 +129,7 @@ impl App {
                 self.prefs.speed = self.camera.speed;
             }
         }
-        if ui.ctx().text_edit_focused() || self.confirm.is_some() {
+        if ui.ctx().text_edit_focused() || self.confirm.is_some() || self.picking() {
             return;
         }
         let stuck = &mut self.stuck_keys;

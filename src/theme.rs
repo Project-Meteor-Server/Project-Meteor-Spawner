@@ -515,63 +515,6 @@ pub fn rail_button(ui: &mut Ui, button: &RailButton<'_>) -> Response {
     response
 }
 
-// Picks one of a few short options. Returns true when the choice changed.
-pub fn segmented<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, options: &[(T, String)]) -> bool {
-    let mut changed = false;
-    egui::Frame::new()
-        .fill(SURFACE_1)
-        .stroke(Stroke::new(1.0, LINE))
-        .corner_radius(CornerRadius::same(R))
-        .inner_margin(Margin::same(2))
-        .show(ui, |ui| {
-            ui.spacing_mut().item_spacing.x = 2.0;
-            let width = ((ui.available_width() - 2.0 * (options.len() as f32 - 1.0))
-                / options.len() as f32)
-                .floor();
-            let thumb = ui.scope_id().with("thumb");
-            let index = options.iter().position(|(o, _)| *o == *value).unwrap_or(0);
-            let at = motion::slide(ui.ctx(), thumb, index as f32, motion::STATE);
-            ui.horizontal(|ui| {
-                let size = Vec2::new(width, 26.0);
-                // Drawn once the first option's place is known, but under the text.
-                let slot = ui.painter().add(egui::Shape::Noop);
-                let mut first = None;
-                for (option, text) in options {
-                    let on = *value == *option;
-                    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
-                    first.get_or_insert(rect.min);
-                    let ctx = ui.ctx();
-                    let hover = motion::toggle(
-                        ctx,
-                        response.id.with("hover"),
-                        response.hovered(),
-                        motion::FAST,
-                    );
-                    let lit = motion::toggle(ctx, response.id.with("on"), on, motion::STATE);
-                    ui.painter().text(
-                        rect.center(),
-                        egui::Align2::CENTER_CENTER,
-                        text,
-                        FontId::proportional(FS_SM),
-                        mix(mix(TEXT_MUTED, TEXT, hover), TEXT_STRONG, lit),
-                    );
-                    if response.clicked() && !on {
-                        *value = *option;
-                        changed = true;
-                    }
-                }
-                if let Some(first) = first {
-                    let rect =
-                        egui::Rect::from_min_size(first + Vec2::new(at * (width + 2.0), 0.0), size);
-                    let shape =
-                        egui::Shape::rect_filled(rect, CornerRadius::same(R - 2), SURFACE_3);
-                    ui.painter().set(slot, shape);
-                }
-            });
-        });
-    changed
-}
-
 pub struct Row<'a> {
     // Names the row's animations, so they stay with it when the list scrolls.
     pub key: egui::Id,
@@ -585,7 +528,7 @@ pub struct Row<'a> {
 }
 
 // The fill under a list row or heading, and the accent bar of the active one.
-fn row_back(painter: &egui::Painter, rect: egui::Rect, hover: f32, lit: f32) {
+pub fn row_back(painter: &egui::Painter, rect: egui::Rect, hover: f32, lit: f32) {
     painter.rect_filled(
         rect,
         CornerRadius::same(R),
@@ -820,8 +763,8 @@ pub fn quiet(ui: &mut Ui, text: &str) -> Response {
     response
 }
 
-// A key's name in a small outlined box that ends at `right`.
-pub fn key_cap(painter: &egui::Painter, right: egui::Pos2, key: &str) {
+// A key's name in a small outlined box that ends at `right`. Returns the box.
+pub fn key_cap(painter: &egui::Painter, right: egui::Pos2, key: &str) -> egui::Rect {
     let galley = painter.layout_no_wrap(key.to_owned(), mono(FS_XS), TEXT_MUTED);
     let size = Vec2::new(galley.size().x + 10.0, 18.0);
     let rect = egui::Rect::from_min_size(right - Vec2::new(size.x, size.y / 2.0), size);
@@ -832,6 +775,20 @@ pub fn key_cap(painter: &egui::Painter, right: egui::Pos2, key: &str) {
         egui::StrokeKind::Inside,
     );
     painter.galley(rect.center() - galley.size() / 2.0, galley, TEXT_MUTED);
+    rect
+}
+
+// One line of text, ending in an ellipsis where it is wider than `width`.
+pub fn cut(
+    painter: &egui::Painter,
+    text: &str,
+    font: FontId,
+    color: Color32,
+    width: f32,
+) -> std::sync::Arc<egui::Galley> {
+    let mut job = egui::text::LayoutJob::simple_singleline(text.to_owned(), font, color);
+    job.wrap = egui::text::TextWrapping::truncate_at_width(width.max(0.0));
+    painter.layout_job(job)
 }
 
 // A short upright hairline between the parts of a bar.

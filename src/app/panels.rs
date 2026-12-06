@@ -1,15 +1,16 @@
 // The header, the two side panels and the status bar.
 
-use super::{App, LeftTab, Scope, Tool, MOD};
+use super::{App, Tool, MOD};
 use crate::data::{ActorClass, Zone};
 use crate::inspect::{self, Tone, Unplaced};
 use crate::list::{self, Line, Order, Query, Show};
+use crate::pick;
 use crate::regions::{polygon_area, Issue, Nm, Num, Region};
 use crate::theme::motion;
 use crate::theme::number::Bounds;
 use crate::theme::{self, icon, Mark};
 use egui::{
-    Align, Color32, CornerRadius, FontId, Layout, Margin, Rect, RichText, Sense, Stroke,
+    Align, Color32, CornerRadius, FontId, Layout, Margin, Pos2, Rect, RichText, Sense, Stroke,
     StrokeKind, Ui, Vec2,
 };
 use std::path::Path;
@@ -183,15 +184,15 @@ impl App {
                 name: "Draw",
                 key: "R",
                 on: self.tool == Tool::Draw,
-                enabled: picked.is_some(),
+                enabled: self.doc.is_some(),
                 layer: false,
             };
             let tip = picked.as_ref().map_or_else(
-                || DRAW_NEEDS_CLASS.to_owned(),
-                |name| format!("Draw a {name} region (R)"),
+                || DRAW_PICKS_FIRST.to_owned(),
+                |name| format!("Draw a {name} region (R). C changes the class"),
             );
             if theme::rail_button(ui, &draw).on_hover_text(tip).clicked() {
-                self.set_tool(Tool::Draw);
+                self.start_draw();
             }
             ui.with_layout(Layout::bottom_up(Align::Center), |ui| {
                 ui.add_space(8.0);
@@ -246,24 +247,18 @@ impl App {
 
     pub(super) fn left_panel(&mut self, ui: &mut Ui) {
         let count = self.doc.as_ref().map(|d| d.regions.len());
-        egui::Frame::new()
-            .inner_margin(Margin::same(8))
-            .show(ui, |ui| {
-                let regions = count.map_or_else(|| "Regions".into(), |n| format!("Regions {n}"));
-                theme::segmented(
-                    ui,
-                    &mut self.left_tab,
-                    &[
-                        (LeftTab::Regions, regions),
-                        (LeftTab::Classes, "Actor classes".into()),
-                    ],
-                );
-            });
-        theme::hairline(ui);
-        match self.left_tab {
-            LeftTab::Regions => self.region_list(ui),
-            LeftTab::Classes => self.class_list(ui),
-        }
+        // The panel is as wide as what is in it, and while a zone loads that is only the title.
+        ui.set_min_width(ui.available_width());
+        let size = Vec2::new(ui.available_width(), 40.0);
+        ui.allocate_ui_with_layout(size, Layout::left_to_right(Align::Center), |ui| {
+            ui.spacing_mut().item_spacing.x = 7.0;
+            ui.add_space(14.0);
+            ui.label(RichText::new("Regions").color(theme::TEXT_STRONG).strong());
+            if let Some(count) = count {
+                theme::meta(ui, count.to_string());
+            }
+        });
+        self.region_list(ui);
     }
 
     pub(super) fn region_list(&mut self, ui: &mut Ui) {
@@ -271,7 +266,7 @@ impl App {
         let Some(doc) = &self.doc else { return };
         if doc.regions.is_empty() {
             pad.show(ui, |ui| {
-                theme::hint(ui, "No regions yet. Pick an actor class, then draw (R).");
+                theme::hint(ui, "No regions yet. Press R to draw one.");
             });
             return;
         }
@@ -393,98 +388,6 @@ impl App {
         (number > 1).then(|| number.to_string())
     }
 
-    pub(super) fn class_list(&mut self, ui: &mut Ui) {
-        egui::Frame::new()
-            .inner_margin(Margin::same(8))
-            .show(ui, |ui| {
-                ui.add(
-                    egui::TextEdit::singleline(&mut self.class_filter)
-                        .hint_text("Name, id, model, genus")
-                        .desired_width(f32::INFINITY)
-                        .margin(Margin::symmetric(8, 5)),
-                );
-                theme::segmented(
-                    ui,
-                    &mut self.class_scope,
-                    &[
-                        (Scope::Pools, "In pools".into()),
-                        (Scope::Nm, "NMs".into()),
-                        (Scope::All, "All".into()),
-                    ],
-                );
-                ui.add_space(2.0);
-                ui.spacing_mut().item_spacing.y = 0.0;
-                let q = self.class_filter.trim().to_lowercase();
-                let scope = self.class_scope;
-                let shown: Vec<&ActorClass> = self
-                    .catalog
-                    .classes
-                    .iter()
-                    .filter(|c| match scope {
-                        Scope::Pools => !c.pools.is_empty(),
-                        Scope::Nm => c.nm,
-                        Scope::All => true,
-                    })
-                    .filter(|c| {
-                        q.is_empty()
-                            || c.name.to_lowercase().contains(&q)
-                            || c.id.to_string().contains(&q)
-                            || c.model.contains(&q)
-                            || c.genus.to_lowercase().contains(&q)
-                    })
-                    .collect();
-                let mut pick = None;
-                egui::ScrollArea::vertical().auto_shrink(false).show_rows(
-                    ui,
-                    28.0,
-                    shown.len(),
-                    |ui, range| {
-                        for c in &shown[range] {
-                            let meta = format!("{} · {}", c.id, c.model);
-                            let row = theme::row(
-                                ui,
-                                &theme::Row {
-                                    key: egui::Id::unique(("class", c.id)),
-                                    swatch: Some(theme::class_color(c.id)),
-                                    star: c.nm,
-                                    problem: false,
-                                    name: &c.name,
-                                    meta: &meta,
-                                    on: self.class_id == Some(c.id),
-                                },
-                            );
-                            let pools = if c.pools.is_empty() {
-                                String::new()
-                            } else {
-                                format!(
-                                    "\npools {}",
-                                    c.pools
-                                        .iter()
-                                        .map(u32::to_string)
-                                        .collect::<Vec<_>>()
-                                        .join(", ")
-                                )
-                            };
-                            let path = if c.class_path.is_empty() {
-                                "(no class path)"
-                            } else {
-                                &c.class_path
-                            };
-                            if row
-                                .on_hover_text(format!("{path}\n{}/{}{pools}", c.model, c.variant))
-                                .clicked()
-                            {
-                                pick = Some(c.id);
-                            }
-                        }
-                    },
-                );
-                if pick.is_some() {
-                    self.class_id = pick;
-                }
-            });
-    }
-
     pub(super) fn right_panel(&mut self, ui: &mut Ui) {
         // One undo step per run of typing or dragging in the fields, not one per keystroke.
         if !ui.ctx().text_edit_focused() && !ui.input(|i| i.pointer.any_down()) {
@@ -494,12 +397,14 @@ impl App {
             self.zone_summary(ui);
             return;
         };
-        let picked = self.picked_class().cloned();
         let class = self.catalog.class(region.actor_class_id).cloned();
         let number = self.listed_number(&region);
         let issues = region.issues();
         let mut edited = region.clone();
         let mut delete = false;
+        let mut ask = None;
+        // While drawing, C changes the class being drawn with instead.
+        let keyed = self.tool == Tool::Select;
 
         let shown = motion::appear(
             ui.ctx(),
@@ -521,9 +426,17 @@ impl App {
             .auto_shrink(false)
             .max_height(room)
             .show(ui, |ui| {
-                let (class, picked) = (class.as_ref(), picked.as_ref());
-                section(ui, |ui| spawns(ui, &mut edited, class, picked, &issues));
-                section(ui, |ui| lottery(ui, &mut edited, class, picked, &issues));
+                let class = class.as_ref();
+                section(ui, |ui| {
+                    if spawns(ui, &mut edited, class, &issues, keyed) {
+                        ask = Some(pick::Target::Class(region.id.clone()));
+                    }
+                });
+                section(ui, |ui| {
+                    if lottery(ui, &mut edited, class, &issues) {
+                        ask = Some(pick::Target::Lottery(region.id.clone()));
+                    }
+                });
                 section(ui, |ui| shape(ui, &region, &issues));
                 section(ui, |ui| checks(ui, &issues));
             });
@@ -539,6 +452,9 @@ impl App {
             let fresh = self.editing.as_deref() != Some(region.id.as_str());
             self.edit_region(&region.id, fresh, |r| *r = edited);
             self.editing = Some(region.id);
+        }
+        if let Some(target) = ask {
+            self.open_picker(target);
         }
     }
 
@@ -586,16 +502,12 @@ impl App {
                             draw = Some(class.class);
                         }
                     }
-                    if let Some(c) = self.picked_class() {
-                        ui.add_space(8.0);
-                        let picked = format!("Picked class: {} ({}, {})", c.name, c.id, c.model);
-                        theme::hint(ui, picked);
-                    }
                 });
             });
 
         if let Some(class) = draw {
             self.class_id = Some(class);
+            pick::remember(&mut self.recent, class);
             self.set_tool(Tool::Draw);
         }
     }
@@ -610,7 +522,7 @@ impl App {
                 tool: self.tool,
                 draft_points: self.draft.len(),
                 selected_corners: self.selected_region().map(|r| r.polygon.len()),
-                class_picked: self.class_id.is_some(),
+                picking: self.picking(),
             };
             let room = ui.available_width() - STATUS_MIN;
             key_hints(ui, &hints(&now), room);
@@ -634,7 +546,7 @@ impl App {
 
 // The status text keeps this much of the footer when the window is narrow.
 const STATUS_MIN: f32 = 260.0;
-const DRAW_NEEDS_CLASS: &str = "Pick an actor class to draw a region";
+const DRAW_PICKS_FIRST: &str = "Draw a region (R). You pick its actor class first";
 
 // What a key or a mouse gesture does right now.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -695,9 +607,29 @@ const STOP_DRAWING: Hint = Hint {
     keys: "Esc",
     does: "stops drawing",
 };
+const CHANGE_CLASS: Hint = Hint {
+    keys: "C",
+    does: "changes the class",
+};
+const PICK_MOVE: Hint = Hint {
+    keys: "↑ ↓",
+    does: "move",
+};
+const PICK: Hint = Hint {
+    keys: "Enter",
+    does: "picks",
+};
+const PICK_FILTERS: Hint = Hint {
+    keys: "Tab",
+    does: "jumps to the filters",
+};
+const PICK_CANCEL: Hint = Hint {
+    keys: "Esc",
+    does: "cancels",
+};
 
 // Every hint, in the order the footer shows them.
-const HINTS: [Hint; 13] = [
+const HINTS: [Hint; 18] = [
     SELECT,
     MOVE_CORNER,
     MOVE_REGION,
@@ -709,8 +641,13 @@ const HINTS: [Hint; 13] = [
     ADD_POINT,
     CLOSE,
     TAKE_BACK,
+    CHANGE_CLASS,
     START_OVER,
     STOP_DRAWING,
+    PICK_MOVE,
+    PICK,
+    PICK_FILTERS,
+    PICK_CANCEL,
 ];
 
 // What decides which keys do something.
@@ -719,7 +656,8 @@ struct Now {
     tool: Tool,
     draft_points: usize,
     selected_corners: Option<usize>,
-    class_picked: bool,
+    // The class picker is open, and has the keys.
+    picking: bool,
 }
 
 // The hints for this moment. Only keys that would do something are listed.
@@ -727,16 +665,19 @@ fn hints(now: &Now) -> Vec<Hint> {
     if !now.loaded {
         return Vec::new();
     }
+    if now.picking {
+        return vec![PICK_MOVE, PICK, PICK_FILTERS, PICK_CANCEL];
+    }
     let mut list = Vec::new();
     match (now.tool, now.selected_corners) {
-        (Tool::Select, None) => list.push(SELECT),
+        (Tool::Select, None) => list.extend([SELECT, DRAW]),
         (Tool::Select, Some(corners)) => {
             list.extend([MOVE_CORNER, MOVE_REGION, ADD_CORNER]);
             // A region keeps at least three corners.
             if corners > 3 {
                 list.push(REMOVE_CORNER);
             }
-            list.extend([FRAME, DESELECT]);
+            list.extend([FRAME, DESELECT, DRAW, CHANGE_CLASS]);
         }
         (Tool::Draw, _) => {
             list.push(ADD_POINT);
@@ -744,14 +685,11 @@ fn hints(now: &Now) -> Vec<Hint> {
                 list.push(CLOSE);
             }
             if now.draft_points > 0 {
-                list.extend([TAKE_BACK, START_OVER]);
+                list.extend([TAKE_BACK, CHANGE_CLASS, START_OVER]);
             } else {
-                list.push(STOP_DRAWING);
+                list.extend([CHANGE_CLASS, STOP_DRAWING]);
             }
         }
-    }
-    if now.tool == Tool::Select && now.class_picked {
-        list.push(DRAW);
     }
     list
 }
@@ -969,7 +907,6 @@ const PERCENT: Bounds = Bounds {
     max: 100.0,
     decimals: 1,
 };
-const USE_TIP: &str = "Pick another class in Actor classes to change this region's";
 
 // A whole number's field, `width` wide. `bad` marks a value that is part of a problem.
 pub(super) fn whole(ui: &mut Ui, value: &mut u32, (lo, hi): (u32, u32), width: f32, bad: bool) {
@@ -1055,38 +992,60 @@ fn said(ui: &mut Ui, region: &Region, class: Option<&ActorClass>) {
     ui.label(job);
 }
 
+// The region's class as a button: its swatch and name, and the key that does the same while it
+// does. True when it was clicked.
+fn class_slot(ui: &mut Ui, class: u32, name: &str, keyed: bool) -> bool {
+    let size = Vec2::new(ui.available_width(), theme::FIELD_H);
+    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+    if ui.is_rect_visible(rect) {
+        let id = response.id.with("hover");
+        let hover = motion::toggle(ui.ctx(), id, response.hovered(), motion::FAST);
+        let painter = ui.painter_at(rect);
+        let round = CornerRadius::same(theme::R);
+        painter.rect_filled(rect, round, theme::SURFACE_3.gamma_multiply(hover));
+        let line = Stroke::new(1.0, theme::LINE_STRONG);
+        painter.rect_stroke(rect, round, line, StrokeKind::Inside);
+        let y = rect.center().y;
+        let right = if keyed {
+            theme::key_cap(&painter, Pos2::new(rect.right() - 3.0, y), "C").left()
+        } else {
+            rect.right() - 2.0
+        };
+        let mark = Rect::from_min_size(Pos2::new(rect.left() + 8.0, y - 4.0), Vec2::splat(8.0));
+        painter.rect_filled(mark, CornerRadius::same(2), theme::class_color(class));
+        let left = mark.right() + 6.0;
+        let font = FontId::proportional(theme::FS_SM);
+        let room = right - 6.0 - left;
+        let name = theme::cut(&painter, name, font, theme::TEXT_STRONG, room);
+        let at = Pos2::new(left, y - name.size().y / 2.0);
+        painter.galley(at, name, theme::TEXT_STRONG);
+    }
+    let tip = if keyed {
+        "Pick another actor class (C)"
+    } else {
+        "Pick another actor class"
+    };
+    response.on_hover_text(tip).clicked()
+}
+
+// True when another class was asked for. `keyed` is whether C asks for the same.
 fn spawns(
     ui: &mut Ui,
     edited: &mut Region,
     class: Option<&ActorClass>,
-    picked: Option<&ActorClass>,
     issues: &[Issue],
-) {
+    keyed: bool,
+) -> bool {
     theme::section_label(ui, "Spawns");
-    theme::field_row(ui, "Actor class", |ui| {
-        swatch(ui, edited.actor_class_id);
+    let change = theme::field_row(ui, "Actor class", |ui| {
         let name = class.map_or("", |c| c.name.as_str());
         let name = list::class_label(edited.actor_class_id, name);
-        let name = RichText::new(name)
-            .size(theme::FS_SM)
-            .color(theme::TEXT_STRONG);
-        ui.add(egui::Label::new(name).truncate());
+        class_slot(ui, edited.actor_class_id, &name, keyed)
     });
-    let other = picked.filter(|c| c.id != edited.actor_class_id);
     theme::field_row(ui, "", |ui| {
         let model = class.map_or("?", |c| c.model.as_str());
         theme::meta(ui, format!("{} · {model}", edited.actor_class_id));
     });
-    let text = format!("Use {}", picked.map_or("picked class", |c| c.name.as_str()));
-    let used = theme::field_row(ui, "", |ui| {
-        let button = theme::small(ui, &text, other.is_some());
-        button.on_disabled_hover_text(USE_TIP).clicked()
-    });
-    if let (true, Some(c)) = (used, other) {
-        edited.actor_class_id = c.id;
-        edited.pool_id = c.pools.first().copied();
-        edited.name = c.name.clone();
-    }
 
     theme::field_row(ui, "Max up", |ui| {
         let bad = issues.contains(&Issue::NoMaxUp);
@@ -1122,36 +1081,22 @@ fn spawns(
             theme::meta(ui, format!("s · {}", inspect::duration(edited.respawn)));
         }
     });
+    change
 }
 
-fn lottery(
-    ui: &mut Ui,
-    edited: &mut Region,
-    class: Option<&ActorClass>,
-    picked: Option<&ActorClass>,
-    issues: &[Issue],
-) {
+// True when a class to add was asked for.
+fn lottery(ui: &mut Ui, edited: &mut Region, class: Option<&ActorClass>, issues: &[Issue]) -> bool {
     let over = issues.contains(&Issue::ChancesOver);
     // A chance below nothing, from a file edited by hand, takes nothing off the rest.
     let share = edited.nm_share().max(0.0);
+    let mut add = false;
     ui.horizontal(|ui| {
         theme::section_label(ui, "NM lottery");
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            let fresh = picked.filter(|c| !edited.nm.iter().any(|n| n.actor_class_id == c.id));
-            let text = format!("+ {}", picked.map_or("picked class", |c| c.name.as_str()));
-            if theme::small(ui, &text, fresh.is_some()).clicked() {
-                if let Some(c) = fresh {
-                    edited.nm.push(Nm {
-                        actor_class_id: c.id,
-                        pool_id: c.pools.first().copied(),
-                        name: c.name.clone(),
-                        chance: Num(0.05),
-                        min_level: edited.max_level,
-                        max_level: edited.max_level,
-                        source: None,
-                    });
-                }
-            }
+            let button = theme::small(ui, "+ Add NM", true);
+            add = button
+                .on_hover_text("Pick a class to add to the lottery")
+                .clicked();
         });
     });
     if edited.nm.is_empty() {
@@ -1182,6 +1127,7 @@ fn lottery(
     }
     let text = inspect::chances_over(share);
     theme::problem(ui, Issue::ChancesOver, over, &text, 0.0);
+    add
 }
 
 // One NM's fields. True when its remove button was clicked. `over` marks its chance as part of
@@ -1353,7 +1299,7 @@ mod tests {
             tool,
             draft_points: 0,
             selected_corners: None,
-            class_picked: false,
+            picking: false,
         }
     }
 
@@ -1362,20 +1308,29 @@ mod tests {
         let closed = Now {
             loaded: false,
             selected_corners: Some(4),
-            class_picked: true,
+            picking: true,
             ..now(Tool::Select)
         };
         assert!(hints(&closed).is_empty());
     }
 
     #[test]
-    fn r_is_hinted_only_when_there_is_a_class_to_draw() {
-        assert_eq!(hints(&now(Tool::Select)), [SELECT]);
-        let picked = Now {
-            class_picked: true,
-            ..now(Tool::Select)
-        };
-        assert_eq!(hints(&picked), [SELECT, DRAW]);
+    fn r_is_hinted_whether_or_not_a_class_is_picked() {
+        assert_eq!(hints(&now(Tool::Select)), [SELECT, DRAW]);
+    }
+
+    #[test]
+    fn the_open_picker_has_the_keys() {
+        let picker = [PICK_MOVE, PICK, PICK_FILTERS, PICK_CANCEL];
+        for tool in [Tool::Select, Tool::Draw] {
+            let picking = Now {
+                selected_corners: Some(5),
+                draft_points: 4,
+                picking: true,
+                ..now(tool)
+            };
+            assert_eq!(hints(&picking), picker);
+        }
     }
 
     #[test]
@@ -1386,21 +1341,11 @@ mod tests {
                 ..now(Tool::Select)
             })
         };
-        assert_eq!(
-            with(3),
-            [MOVE_CORNER, MOVE_REGION, ADD_CORNER, FRAME, DESELECT]
-        );
-        assert_eq!(
-            with(4),
-            [
-                MOVE_CORNER,
-                MOVE_REGION,
-                ADD_CORNER,
-                REMOVE_CORNER,
-                FRAME,
-                DESELECT
-            ]
-        );
+        let tail = [FRAME, DESELECT, DRAW, CHANGE_CLASS];
+        let few = [MOVE_CORNER, MOVE_REGION, ADD_CORNER];
+        assert_eq!(with(3), [&few[..], &tail[..]].concat());
+        let more = [MOVE_CORNER, MOVE_REGION, ADD_CORNER, REMOVE_CORNER];
+        assert_eq!(with(4), [&more[..], &tail[..]].concat());
     }
 
     #[test]
@@ -1408,25 +1353,26 @@ mod tests {
         let at = |draft_points| {
             hints(&Now {
                 draft_points,
-                class_picked: true,
                 ..now(Tool::Draw)
             })
         };
-        assert_eq!(at(0), [ADD_POINT, STOP_DRAWING]);
-        assert_eq!(at(1), [ADD_POINT, TAKE_BACK, START_OVER]);
+        assert_eq!(at(0), [ADD_POINT, CHANGE_CLASS, STOP_DRAWING]);
+        assert_eq!(at(1), [ADD_POINT, TAKE_BACK, CHANGE_CLASS, START_OVER]);
         assert_eq!(at(2), at(1));
-        assert_eq!(at(3), [ADD_POINT, CLOSE, TAKE_BACK, START_OVER]);
+        assert_eq!(
+            at(3),
+            [ADD_POINT, CLOSE, TAKE_BACK, CHANGE_CLASS, START_OVER]
+        );
     }
 
     #[test]
-    fn while_drawing_the_selection_and_the_class_change_nothing() {
+    fn while_drawing_the_selection_changes_nothing() {
         let plain = hints(&now(Tool::Draw));
         let busy = hints(&Now {
             selected_corners: Some(5),
-            class_picked: true,
             ..now(Tool::Draw)
         });
-        assert_eq!(plain, [ADD_POINT, STOP_DRAWING]);
+        assert_eq!(plain, [ADD_POINT, CHANGE_CLASS, STOP_DRAWING]);
         assert_eq!(busy, plain);
     }
 
@@ -1437,13 +1383,13 @@ mod tests {
         for tool in [Tool::Select, Tool::Draw] {
             for draft_points in 0..5 {
                 for selected_corners in [None, Some(3), Some(6)] {
-                    for class_picked in [false, true] {
+                    for picking in [false, true] {
                         let list = hints(&Now {
                             loaded: true,
                             tool,
                             draft_points,
                             selected_corners,
-                            class_picked,
+                            picking,
                         });
                         let places: Vec<usize> = list
                             .iter()

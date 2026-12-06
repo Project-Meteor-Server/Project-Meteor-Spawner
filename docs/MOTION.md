@@ -19,11 +19,12 @@ All timings and the curve live in `theme::motion`. Use them; don't write a raw d
 | Name    | Time   | Use for                                                             |
 | ------- | ------ | ------------------------------------------------------------------- |
 | `FAST`  | 120 ms | Hover and press                                                     |
-| `STATE` | 180 ms | Selection, toggles, the segmented thumb, things appearing or going   |
+| `STATE` | 180 ms | Selection, toggles, things appearing or going                       |
 | `MOVE`  | 400 ms | The camera flying to a region                                       |
 
 - **One curve:** `motion::ease`, Hairline's `cubic-bezier(0.2, 0.7, 0.2, 1)`. Quick start, soft landing.
 - **Distance:** things that appear fade in and rise `motion::RISE` (6 px). Nothing slides across the window.
+  The class picker leaves by fading where it is.
 - **What changes:** opacity, color, a few pixels of position. Don't animate layout: a panel's size, a row's
   height, text reflowing.
 

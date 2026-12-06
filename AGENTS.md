@@ -75,7 +75,8 @@ src/
     viewport.rs The 3D view: camera input, mouse editing
     overlay.rs  What floats over the 3D view: corners and edge dots, the selection bar, the Under cursor
                 card
-    panels.rs   Header, tool and layer rail, region and class lists, region properties, footer
+    panels.rs   Header, tool and layer rail, region list, region properties, footer
+    picker.rs   The class picker dialog
     dialogs.rs  Settings page and the confirm dialog
   settings.rs   The four folders: saved settings, SPAWNER_* environment variables, workspace defaults
   data.rs       Zone and actor class catalog, legacy spawn points and the navmesh's seeds, built from
@@ -83,6 +84,7 @@ src/
   sql.rs        Replays MySQL dumps and seeds into tables in memory
   regions.rs    Region files: read, edit, write
   list.rs       The region list: numbers for regions that share a name, the filter, class groups
+  pick.rs       The class picker: what it lists, in what order and words, and what a pick does to a region
   inspect.rs    What the right panel says: a region as a sentence, a zone's totals, the legacy classes
                 with no region yet
   under.rs      What the pointer is over in the 3D view: a corner or edge dot, a region, the nearest

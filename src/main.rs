@@ -10,6 +10,7 @@ mod inspect;
 mod job;
 mod list;
 mod navmesh;
+mod pick;
 mod regions;
 mod settings;
 mod sql;
