@@ -941,7 +941,7 @@ mod tests {
         let mut walls = plain(&["cliff_a"]);
         square(&mut walls, 20.0, 0.0, 0);
         walls.materials = vec![1, 1];
-        assert!(built(&walls).indices.is_empty());
+        assert_eq!(built(&walls).indices, [] as [u32; 0]);
     }
 
     #[test]
@@ -1037,7 +1037,7 @@ mod tests {
         let low = [5.0, 0.1, 5.0];
         let high = [30.0, 5.1, 30.0];
         let mesh = built_with(&soup, &[low, high]);
-        assert!(!mesh.drops.is_empty());
+        assert_ne!(mesh.drops, [] as [[[f32; 3]; 2]; 0]);
         assert!(mesh
             .drops
             .iter()
@@ -1054,7 +1054,7 @@ mod tests {
         square(&mut soup, 30.0, 0.0, 0);
         soup.groups[0].kind = 2;
         let mesh = built(&soup);
-        assert!(!mesh.polys.is_empty());
+        assert_ne!(mesh.polys, [] as [Poly; 0]);
         assert!(mesh.polys.iter().all(|p| p.flags & AVOIDED != 0));
     }
 
@@ -1122,6 +1122,6 @@ mod tests {
             mesh.seeds,
             started.elapsed()
         );
-        assert!(!mesh.indices.is_empty());
+        assert_ne!(mesh.indices, [] as [u32; 0]);
     }
 }

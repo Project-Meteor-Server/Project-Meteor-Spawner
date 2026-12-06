@@ -201,7 +201,10 @@ mod tests {
         assert_eq!(doubled, want);
         let want: Vec<_> = (1..=100).map(|n| (Step::Programs, n, 100)).collect();
         assert_eq!(*seen.lock().unwrap(), want);
-        assert!(job.each(Step::Programs, &[], |n: &usize| *n).is_empty());
+        assert_eq!(
+            job.each(Step::Programs, &[], |n: &usize| *n),
+            [] as [Option<usize>; 0]
+        );
     }
 
     #[test]

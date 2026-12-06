@@ -596,7 +596,7 @@ impl Ledges<'_> {
                     continue;
                 }
                 let (mut nx, mut nz) = (ez / len, -ex / len);
-                let (mx, mz) = (0.5 * (va[0] + vb[0]), 0.5 * (va[2] + vb[2]));
+                let (mx, mz) = (f32::midpoint(va[0], vb[0]), f32::midpoint(va[2], vb[2]));
                 if nx * (centre[0] - mx) + nz * (centre[2] - mz) > 0.0 {
                     (nx, nz) = (-nx, -nz);
                 }
@@ -645,7 +645,11 @@ fn landing(
     (nx, nz): (f32, f32),
 ) -> Option<(u32, [f32; 3])> {
     // Body heights the step is tried at: just over a step, the middle, just under the head.
-    let heights = [CLIMB_M + 0.05, 0.5 * (CLIMB_M + HEIGHT_M), HEIGHT_M - 0.05];
+    let heights = [
+        CLIMB_M + 0.05,
+        f32::midpoint(CLIMB_M, HEIGHT_M),
+        HEIGHT_M - 0.05,
+    ];
     let reach = DROP_REACH.max(RADIUS_M + 0.2);
     let mut d = RADIUS_M + 0.2;
     while d <= reach + 1e-4 {

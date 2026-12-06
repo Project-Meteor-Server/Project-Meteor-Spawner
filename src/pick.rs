@@ -656,7 +656,7 @@ mod tests {
         assert_eq!(found("m802"), ["Glowfly"]);
         assert_eq!(found("rodent"), ["Wharf Rat"]);
         assert_eq!(found("  "), found(""));
-        assert!(found("dodo wolf").is_empty());
+        assert_eq!(found("dodo wolf"), [] as [String; 0]);
         let dodos = Filter {
             genus: Some("Dodo"),
             ..all(Scope::Nm)

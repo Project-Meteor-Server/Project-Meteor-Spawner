@@ -1312,7 +1312,7 @@ mod tests {
             picking: true,
             ..now(Tool::Select)
         };
-        assert!(hints(&closed).is_empty());
+        assert_eq!(hints(&closed), [] as [Hint; 0]);
     }
 
     #[test]
