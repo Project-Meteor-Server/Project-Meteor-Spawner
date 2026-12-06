@@ -9,6 +9,7 @@ mod gfx;
 mod ground;
 mod inspect;
 mod job;
+mod legacy;
 mod list;
 mod navmesh;
 mod pick;

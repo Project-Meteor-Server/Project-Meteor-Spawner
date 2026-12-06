@@ -30,8 +30,11 @@ const MANIFEST: &str = "seed/seed_bnpc_manifest.csv";
 const MAX_SQL_FILES: usize = 1024;
 const MAX_SQL_BYTES: u64 = 64 << 20;
 const MAX_CACHE_BYTES: u64 = 64 << 20;
+// What a group's spawns wait to come back when its table doesn't say: what a new region starts
+// with.
+const DEFAULT_RESPAWN: u32 = 90;
 // Raise when what the cache holds, or how it is worked out, changes.
-const CACHE_VERSION: u32 = 2;
+const CACHE_VERSION: u32 = 3;
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct Zone {
@@ -75,7 +78,7 @@ pub struct ActorClass {
     pub nm: bool,
 }
 
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
 pub struct LegacySpawn {
     // bnpc id
     pub b: u32,
@@ -83,6 +86,14 @@ pub struct LegacySpawn {
     pub c: u32,
     pub p: [f32; 3],
     pub lv: [u32; 2],
+    // group id
+    pub g: u32,
+    pub pool: u32,
+    // Seconds until it comes back, as its group sets them.
+    pub respawn: u32,
+    // The server spawns it by itself in the open zone. False when a script places it or it is in
+    // a private area.
+    pub wild: bool,
 }
 
 #[derive(Default)]
@@ -381,6 +392,8 @@ struct Group {
     zone: u32,
     pool: u32,
     levels: [u32; 2],
+    respawn: u32,
+    wild: bool,
 }
 
 struct Pool {
@@ -439,6 +452,13 @@ fn assemble(
         name,
         ["groupid", "poolid", "zoneid", "minlevel", "maxlevel"],
     )?;
+    // Older tables may not have these three. Without them a group is taken as one the server
+    // spawns by itself, coming back after the time a new region starts with.
+    let (respawn, spawn_type, private_area) = (
+        t.column("respawntime"),
+        t.column("spawntype"),
+        t.column("privateareaname"),
+    );
     let mut groups: HashMap<u32, Group> = HashMap::new();
     for r in &t.rows {
         let (Some(g), Some(pool), Some(zone)) =
@@ -447,7 +467,16 @@ fn assemble(
             continue;
         };
         let levels = [id(r, min_level).unwrap_or(1), id(r, max_level).unwrap_or(1)];
-        groups.insert(g, Group { zone, pool, levels });
+        let scripted = spawn_type.is_some_and(|at| id(r, at) != Some(0));
+        let private = private_area.is_some_and(|at| !text(r, at).trim().is_empty());
+        let group = Group {
+            zone,
+            pool,
+            levels,
+            respawn: respawn.and_then(|at| id(r, at)).unwrap_or(DEFAULT_RESPAWN),
+            wild: !scripted && !private,
+        };
+        groups.insert(g, group);
     }
 
     let name = "server_battlenpc_spawn_locations";
@@ -460,7 +489,7 @@ fn assemble(
     let mut spawns: HashMap<u32, u32> = HashMap::new();
     let mut legacy: HashMap<u32, Vec<LegacySpawn>> = HashMap::new();
     for r in &t.rows {
-        let Some(group) = id(r, spawn_group).and_then(|g| groups.get(&g)) else {
+        let Some((g, group)) = id(r, spawn_group).and_then(|g| Some((g, groups.get(&g)?))) else {
             continue;
         };
         *spawns.entry(group.zone).or_default() += 1;
@@ -473,6 +502,10 @@ fn assemble(
             c: pool.class,
             p: [real(x), real(y), real(z)],
             lv: group.levels,
+            g,
+            pool: group.pool,
+            respawn: group.respawn,
+            wild: group.wild,
         });
     }
     for list in legacy.values_mut() {
@@ -674,8 +707,10 @@ mod tests {
         INSERT INTO `server_battlenpc_pools` VALUES (11,2104001,'wild_dodo',7),
           (12,2104002,'dodo_queen',7);
         CREATE TABLE `server_battlenpc_groups` (`groupId` int, `poolId` int, `minLevel` int,
-          `maxLevel` int, `zoneId` int, PRIMARY KEY (`groupId`));
-        INSERT INTO `server_battlenpc_groups` VALUES (21,11,3,5,128),(22,12,9,9,128);
+          `maxLevel` int, `respawnTime` int, `spawnType` int, `privateAreaName` varchar(32),
+          `zoneId` int, PRIMARY KEY (`groupId`));
+        INSERT INTO `server_battlenpc_groups` VALUES (21,11,3,5,120,0,'',128),
+          (22,12,9,9,300,1,'',128);
         CREATE TABLE `server_battlenpc_spawn_locations` (`bnpcId` int, `groupId` int,
           `positionX` float, `positionY` float, `positionZ` float, PRIMARY KEY (`bnpcId`));
         INSERT INTO `server_battlenpc_spawn_locations` VALUES (32,21,1.5,2,3),(31,21,4,5,6),
@@ -770,6 +805,29 @@ mod tests {
         assert_eq!(ids, [31, 32, 33]);
         assert_eq!(spawns[1].p.map(|v| (v * 10.0).round() as i32), [15, 20, 30]);
         assert_eq!((spawns[1].c, spawns[1].lv), (2_104_001, [3, 5]));
+    }
+
+    #[test]
+    fn old_spawns_carry_what_their_group_says() {
+        let c = sample();
+        let spawns = &c.legacy[&128];
+        let wild = &spawns[0];
+        assert_eq!((wild.g, wild.pool, wild.respawn), (21, 11, 120));
+        assert!(wild.wild);
+        assert!(!spawns[2].wild, "a script places this group's spawns");
+
+        let mut db = Database::keeping(&TABLES);
+        db.run(SQL);
+        db.run(
+            "DROP TABLE `server_battlenpc_groups`;
+             CREATE TABLE `server_battlenpc_groups` (`groupId` int, `poolId` int, `minLevel` int,
+               `maxLevel` int, `zoneId` int, PRIMARY KEY (`groupId`));
+             INSERT INTO `server_battlenpc_groups` VALUES (22,12,9,9,129);",
+        );
+        let zones = server_zones(&db).unwrap();
+        let c = assemble(&db, &Manifest::default(), &zones, &HashMap::new()).unwrap();
+        let old = &c.legacy[&129][0];
+        assert_eq!((old.respawn, old.wild), (DEFAULT_RESPAWN, true));
     }
 
     #[test]

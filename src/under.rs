@@ -200,6 +200,7 @@ mod tests {
             c: 7,
             p,
             lv: [1, 2],
+            ..Default::default()
         };
         // The second is nearer on the map though it has no height.
         let spawns = [spawn(1, [10.0, 3.0, 0.0]), spawn(2, [0.0, 0.0, 4.0])];

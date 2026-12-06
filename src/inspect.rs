@@ -519,6 +519,7 @@ mod tests {
             c,
             p: [0.0; 3],
             lv,
+            ..Default::default()
         };
         let legacy = [
             spawn(SPRIGGAN, [8, 9]),
