@@ -10,7 +10,8 @@ use crate::xiv::weather::{self, Light, Weather};
 use crate::xiv::{layout::Layout, resource_path, sedb, timeline};
 use glam::{Mat4, Vec3};
 use std::collections::HashMap;
-use std::path::Path;
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::path::{Path, PathBuf};
 
 // Biggest file the loader will read whole. The largest layout is about 10 MB.
 const MAX_FILE_BYTES: u64 = 256 << 20;
@@ -320,13 +321,65 @@ fn sphere(m: &Mat4, lo: Vec3, hi: Vec3) -> [f32; 4] {
 
 pub const STOPPED: &str = "Stopped";
 
+// Raise when `collision` or `navmesh::surfaces` would give something else for the same files.
+// What is kept on disk from them is found by a key this is part of.
+const READING: u32 = 1;
+
+// The game files a zone's collision was read from, each with its length and when it last
+// changed. What is worked out from the collision is kept in the cache folder for as long as
+// these stay the same.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Sources {
+    game: PathBuf,
+    layouts: Vec<u32>,
+    files: Vec<Stamp>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+struct Stamp {
+    id: u32,
+    // Both are zero for a file that isn't there, so one that turns up later counts as a change.
+    len: u64,
+    changed: u128,
+}
+
+impl Sources {
+    fn new(game: &Path, layouts: &[u32]) -> Sources {
+        Sources {
+            game: game.to_owned(),
+            layouts: layouts.to_vec(),
+            files: Vec::new(),
+        }
+    }
+
+    fn add(&mut self, id: u32) {
+        let meta = std::fs::metadata(resource_path(&self.game, id)).ok();
+        let changed = meta
+            .as_ref()
+            .and_then(|m| m.modified().ok())
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map_or(0, |d| d.as_nanos());
+        let len = meta.map_or(0, |m| m.len());
+        self.files.push(Stamp { id, len, changed });
+    }
+
+    pub fn key(&self) -> u64 {
+        let mut h = DefaultHasher::new();
+        READING.hash(&mut h);
+        self.hash(&mut h);
+        h.finish()
+    }
+}
+
 // Everything solid a zone's layouts place, in world space: ground, walls, invisible walls and
-// water. Each shape file is read once, however often it is placed.
-pub fn collision(game: &Path, layouts: &[u32], job: &Job) -> Result<Soup, String> {
+// water, and the files it came from. Each shape file is read once, however often it is placed.
+pub fn collision(game: &Path, layouts: &[u32], job: &Job) -> Result<(Soup, Sources), String> {
     let mut soup = Soup::default();
+    let mut sources = Sources::new(game, layouts);
     let mut shapes: HashMap<u32, Option<collision::Shape>> = HashMap::new();
     let mut groups: HashMap<collision::Group, u32> = HashMap::new();
     for &id in layouts {
+        sources.add(id);
         let bytes = read(&resource_path(game, id))?;
         let layout = Layout::parse(&bytes)?;
         let placed = layout.shapes();
@@ -339,6 +392,7 @@ pub fn collision(game: &Path, layouts: &[u32], job: &Job) -> Result<Soup, String
                 job.count(Step::Collision, n, total);
             }
             let file = shapes.entry(shape.file).or_insert_with(|| {
+                sources.add(shape.file);
                 let bytes = read(&resource_path(game, shape.file)).ok()?;
                 collision::parse(&bytes).ok()
             });
@@ -365,7 +419,7 @@ pub fn collision(game: &Path, layouts: &[u32], job: &Job) -> Result<Soup, String
     if soup.indices.is_empty() {
         return Err("the zone's layouts place no collision".to_owned());
     }
-    Ok(soup)
+    Ok((soup, sources))
 }
 
 // Reads everything a zone's layouts place, telling `job` how far it has got. Stops with
@@ -475,7 +529,7 @@ mod tests {
             .split(',')
             .map(|l| u32::from_str_radix(l.trim_start_matches("0x"), 16).unwrap())
             .collect();
-        let soup = collision(Path::new(&game), &ids, &Job::new(|_| {})).unwrap();
+        let (soup, _) = collision(Path::new(&game), &ids, &Job::new(|_| {})).unwrap();
         let text = std::fs::read_to_string(obj).unwrap();
         let points: Vec<[f32; 3]> = text
             .lines()
@@ -502,6 +556,50 @@ mod tests {
             .fold(0.0, f32::max);
         println!("largest difference {worst}");
         assert!(worst < 0.01);
+    }
+
+    #[test]
+    fn sources_change_when_a_file_does() {
+        let dir = std::env::temp_dir().join(format!("spawner-sources-{}", std::process::id()));
+        let game = dir.join("game");
+        let write = |game: &Path, id: u32, bytes: &[u8]| {
+            let file = resource_path(game, id);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(&file, bytes).unwrap();
+        };
+        let stamped = |game: &Path, layouts: &[u32]| {
+            let mut s = Sources::new(game, layouts);
+            s.add(1);
+            s.add(2);
+            s
+        };
+        let key = |game: &Path| stamped(game, &[1]).key();
+        write(&game, 1, b"shape");
+        let first = key(&game);
+        assert_eq!(first, key(&game));
+
+        write(&game, 1, b"longer shape");
+        let longer = key(&game);
+        assert_ne!(first, longer);
+
+        let later = std::time::SystemTime::now() + std::time::Duration::from_mins(1);
+        std::fs::File::options()
+            .append(true)
+            .open(resource_path(&game, 1))
+            .unwrap()
+            .set_modified(later)
+            .unwrap();
+        let touched = key(&game);
+        assert_ne!(longer, touched, "the same length at a later time");
+
+        write(&game, 2, b"");
+        assert_ne!(touched, key(&game), "a missing file that turned up");
+
+        let mut elsewhere = stamped(&game, &[1]);
+        elsewhere.game = dir.join("other");
+        assert_ne!(elsewhere.key(), key(&game), "another game folder");
+        assert_ne!(stamped(&game, &[1, 2]).key(), key(&game), "other layouts");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

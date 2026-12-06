@@ -1051,7 +1051,7 @@ mod tests {
         let catalog = crate::data::load(game, std::path::Path::new(&sql), &job).unwrap();
         let zone = catalog.zones.iter().find(|z| z.name == name).unwrap();
         let layouts: Vec<u32> = zone.layouts.iter().map(|l| l.rid).collect();
-        let soup = crate::zone::collision(game, &layouts, &job).unwrap();
+        let (soup, _) = crate::zone::collision(game, &layouts, &job).unwrap();
         let started = std::time::Instant::now();
         let s = surfaces(&soup);
         let sorted = started.elapsed();

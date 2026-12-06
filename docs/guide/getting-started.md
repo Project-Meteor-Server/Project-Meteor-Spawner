@@ -50,7 +50,7 @@ You can also set a folder with an environment variable. A folder saved in Settin
 The app replays the SQL files in memory, the way a fresh import would: the dumps in name order, then the seeds
 in `seed/`, leaving out rollbacks. It needs no database server. What it reads is kept in the system cache
 folder (`meteor-spawner/catalog.json`) and read again only when an SQL file changes. Each zone's navmesh is
-kept there too (`meteor-spawner/navmesh/`, held under 512 MB) and built again only when the zone's collision or
-spawn points change.
+kept there too (`meteor-spawner/navmesh/`, held under 512 MB) and built again only when the game files the
+zone's collision comes from change, when its spawn points change, or when the app is updated.
 
 Next: [Controls](controls.md).

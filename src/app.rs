@@ -509,8 +509,10 @@ impl App {
             job.step(Step::Collision);
             let layouts: Vec<u32> = zone.layouts.iter().map(|l| l.rid).collect();
             let mut surfaces = crate::navmesh::Surfaces::default();
+            let mut sources = 0;
             let result = (|| {
-                let soup = crate::zone::collision(&game, &layouts, &job)?;
+                let (soup, from) = crate::zone::collision(&game, &layouts, &job)?;
+                sources = from.key();
                 surfaces = crate::navmesh::surfaces(&soup);
                 let doc = match regions.filter(|file| file.exists()) {
                     Some(file) => Doc::parse(&read_capped(&file, MAX_REGION_BYTES)?)
@@ -532,6 +534,7 @@ impl App {
                 let navmesh = scope.spawn(|| {
                     let built = crate::navmesh::load_or_build(
                         zone.id,
+                        sources,
                         &ground.positions,
                         &ground.indices,
                         &surfaces,

@@ -1,7 +1,7 @@
 // Built navmeshes kept in the cache folder, one file per zone, so opening a zone again skips the
-// build. A file is used only while it was built from the same collision and seeds by this
-// version of the build. The folder is kept under a size limit by dropping the files used least
-// recently.
+// build. A file is used only while the collision's game files and the seeds are as they were
+// when it was built, and only by the version of the app and of the build that made it. The
+// folder is kept under a size limit by dropping the files used least recently.
 
 use super::{build, Navmesh, Poly, Surfaces};
 use crate::job::Job;
@@ -14,8 +14,10 @@ const VERSION: u32 = 1;
 const MAX_FILE_BYTES: u64 = 256 << 20;
 const MAX_FOLDER_BYTES: u64 = 512 << 20;
 
+// `sources` stands for the collision: `zone::Sources::key`.
 pub fn load_or_build(
     zone: u32,
+    sources: u64,
     positions: &[[f32; 3]],
     indices: &[u32],
     surfaces: &Surfaces,
@@ -23,7 +25,7 @@ pub fn load_or_build(
     job: &Job,
 ) -> Result<Option<Navmesh>, String> {
     let dir = dirs::cache_dir().map(|d| d.join("meteor-spawner").join("navmesh"));
-    let key = key(positions, indices, surfaces, seeds);
+    let key = key(sources, seeds);
     let file = dir.as_ref().map(|d| d.join(format!("{zone}.bin")));
     if let Some(mesh) = file.as_deref().and_then(|f| read(f, key)) {
         return Ok(Some(mesh));
@@ -38,23 +40,15 @@ pub fn load_or_build(
     Ok(built)
 }
 
-fn key(positions: &[[f32; 3]], indices: &[u32], surfaces: &Surfaces, seeds: &[[f32; 3]]) -> u64 {
+fn key(sources: u64, seeds: &[[f32; 3]]) -> u64 {
     let mut h = DefaultHasher::new();
     h.write_u32(VERSION);
-    for list in [positions, seeds] {
-        h.write_usize(list.len());
-        for p in list {
-            for v in p {
-                h.write_u32(v.to_bits());
-            }
-        }
+    h.write(env!("CARGO_PKG_VERSION").as_bytes());
+    h.write_u64(sources);
+    h.write_usize(seeds.len());
+    for v in seeds.iter().flatten() {
+        h.write_u32(v.to_bits());
     }
-    h.write_usize(indices.len());
-    for &k in indices {
-        h.write_u32(k);
-    }
-    h.write(&surfaces.areas);
-    h.write(&surfaces.bits);
     h.finish()
 }
 
@@ -276,16 +270,12 @@ mod tests {
     }
 
     #[test]
-    fn the_key_follows_the_collision_and_seeds() {
-        let s = Surfaces {
-            areas: vec![1],
-            bits: vec![0],
-        };
-        let p = [[0.0; 3], [1.0; 3], [2.0; 3]];
-        let k = key(&p, &[0, 1, 2], &s, &[]);
-        assert_eq!(k, key(&p, &[0, 1, 2], &s, &[]));
-        assert_ne!(k, key(&p, &[0, 2, 1], &s, &[]));
-        assert_ne!(k, key(&p, &[0, 1, 2], &s, &[[1.0, 0.0, 0.0]]));
+    fn the_key_follows_the_sources_and_seeds() {
+        let k = key(1, &[]);
+        assert_eq!(k, key(1, &[]));
+        assert_ne!(k, key(2, &[]));
+        assert_ne!(k, key(1, &[[1.0, 0.0, 0.0]]));
+        assert_ne!(key(1, &[[1.0, 0.0, 0.0]]), key(1, &[[0.0, 1.0, 0.0]]));
     }
 
     #[test]
