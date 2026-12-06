@@ -31,6 +31,9 @@ runs them the first time:
   Settings > Privacy & Security.
 - **Windows:** when SmartScreen stops the app, choose More info, then Run anyway.
 
+The Linux downloads are built on Ubuntu 24.04 and need glibc 2.39 or newer. They also expect what a desktop
+already has: Wayland or X11, and a Vulkan or OpenGL driver.
+
 ## Build it yourself
 
 You need Rust 1.95 or newer. On Linux you also need `libxkbcommon-dev`, `libwayland-dev` and `pkg-config`.
