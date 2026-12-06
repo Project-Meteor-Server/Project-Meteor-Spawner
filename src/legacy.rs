@@ -160,7 +160,7 @@ fn hull(mut points: Vec<[f64; 2]>) -> Vec<[f64; 2]> {
 #[allow(clippy::float_cmp, reason = "these values are exact")]
 mod tests {
     use super::*;
-    use crate::regions::{closest_on_segment, point_in_polygon, polygon_area};
+    use crate::regions::{closest_on_segment, point_in_polygon, polygon_area, Issue};
 
     const DODO: u32 = 2_104_001;
 
@@ -209,7 +209,7 @@ mod tests {
             Some(json!({"groupId": 21, "bnpcIds": [31, 32, 33]}))
         );
         assert_eq!(r.source_bnpc_ids(), [31, 32, 33]);
-        assert!(r.issues().is_empty());
+        assert_eq!(r.issues(), [] as [Issue; 0]);
         let poly = r.points();
         for s in &spawns {
             let p = [f64::from(s.p[0]), f64::from(s.p[2])];
@@ -275,7 +275,7 @@ mod tests {
         let regions = made(&[scripted, nowhere, levels]);
         assert_eq!(regions.len(), 1);
         assert_eq!((regions[0].min_level, regions[0].max_level), LEVELS);
-        assert!(made(&[]).is_empty());
+        assert_eq!(made(&[]), [] as [Region; 0]);
     }
 
     // Makes the regions of every zone of real folders, one of them on its real ground, and says
