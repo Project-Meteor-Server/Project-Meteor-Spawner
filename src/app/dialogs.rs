@@ -57,11 +57,28 @@ fn folder_fields(ui: &mut Ui, draft: &mut Settings) {
     theme::hint(ui, FOLDERS_NOTE);
     for folder in &FOLDERS {
         ui.add_space(10.0);
-        folder_field(ui, folder, (folder.get)(draft));
+        let unset = (folder.unset)(draft).unwrap_or_default();
+        folder_field(ui, folder, (folder.get)(draft), &unset);
     }
 }
 
-fn folder_field(ui: &mut Ui, folder: &Folder, value: &mut String) {
+// What is wrong with a folder typed or picked, if the app can tell. Looked up again only when
+// the text changes, so the disk is not read on every frame.
+fn folder_problem(ui: &Ui, folder: &Folder, value: &str) -> Option<&'static str> {
+    type Checked = (String, Option<&'static str>);
+    let find = folder.find.filter(|_| !value.trim().is_empty())?;
+    let id = egui::Id::unique(("folder-checked", folder.name));
+    let checked = ui.data(|d| d.get_temp::<Checked>(id));
+    if let Some((_, problem)) = checked.filter(|(text, _)| text == value) {
+        return problem;
+    }
+    let problem = find(Path::new(value.trim())).err();
+    ui.data_mut(|d| d.insert_temp::<Checked>(id, (value.to_owned(), problem)));
+    problem
+}
+
+// `unset` is the folder used while the field is empty, shown in its place.
+fn folder_field(ui: &mut Ui, folder: &Folder, value: &mut String, unset: &str) {
     const BROWSE_WIDTH: f32 = 96.0;
     let name = if folder.required {
         folder.name.to_owned()
@@ -76,6 +93,7 @@ fn folder_field(ui: &mut Ui, folder: &Folder, value: &mut String) {
     ui.horizontal(|ui| {
         let field = egui::TextEdit::singleline(value)
             .font(theme::mono(theme::FS_SM))
+            .hint_text(RichText::new(unset).font(theme::mono(theme::FS_SM)))
             .desired_width(ui.available_width() - BROWSE_WIDTH - 8.0)
             .margin(Margin::symmetric(10, 8));
         ui.add(field);
@@ -86,11 +104,16 @@ fn folder_field(ui: &mut Ui, folder: &Folder, value: &mut String) {
                 dialog = dialog.set_directory(value.as_str());
             }
             if let Some(dir) = dialog.pick_folder() {
-                *value = dir.to_string_lossy().into_owned();
+                // A pick of Meteor's Data folder, say, is taken as the sql folder inside it.
+                let found = folder.find.and_then(|find| find(&dir).ok());
+                *value = found.unwrap_or(dir).to_string_lossy().into_owned();
             }
         }
     });
     theme::hint(ui, folder.hint);
+    let problem = folder_problem(ui, folder, value);
+    let key = ("folder", folder.name);
+    theme::problem(ui, key, problem.is_some(), problem.unwrap_or_default(), 0.0);
 }
 
 // What the Caches part of the settings page shows.
@@ -117,8 +140,8 @@ impl Caches {
 fn kept_words(kept: Kept) -> (&'static str, &'static str) {
     match kept {
         Kept::Catalog => (
-            "Server data",
-            "Zones, monsters and old spawn points, read from the SQL files.",
+            "SQL",
+            "Zones, monsters and legacy spawn points, read from the SQL files.",
         ),
         Kept::Collision => (
             "Collision",
@@ -307,7 +330,7 @@ impl App {
     }
 
     fn save_settings(&mut self, ctx: &egui::Context, draft: Settings) {
-        if draft == self.settings {
+        if draft == self.settings.draft() {
             self.settings_draft = None;
         } else if self.dirty {
             self.settings_draft = Some(draft.clone());

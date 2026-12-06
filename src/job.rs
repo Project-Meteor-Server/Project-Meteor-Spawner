@@ -39,7 +39,7 @@ impl Step {
 
     pub fn label(self) -> &'static str {
         match self {
-            Step::Data => "Server data",
+            Step::Data => "SQL files",
             Step::Zones => "Zones and layouts",
             Step::Collision => "Collision and regions",
             Step::Layout => "Zone layout",

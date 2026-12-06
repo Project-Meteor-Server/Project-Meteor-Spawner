@@ -79,7 +79,8 @@ src/
     panels.rs   Header, tool and layer rail, region list, region properties, footer
     picker.rs   The class picker dialog
     dialogs.rs  Settings page, with its list of caches to clear, and the confirm dialog
-  settings.rs   The four folders: saved settings, SPAWNER_* environment variables, workspace defaults
+  settings.rs   The four folders: saved settings, SPAWNER_* environment variables, workspace defaults, the
+                sql folder found in what was picked, and Regions beside it when none is set
   data.rs       Zone and actor class catalog, legacy spawn points and the navmesh's seeds, built from
                 Meteor's SQL files and kept in the cache folder
   sql.rs        Replays MySQL dumps and seeds into tables in memory

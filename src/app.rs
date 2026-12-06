@@ -329,7 +329,7 @@ impl App {
         let mut app = App {
             rs,
             catalog: Catalog::default(),
-            settings_draft: (!settings.missing().is_empty()).then(|| settings.clone()),
+            settings_draft: (!settings.missing().is_empty()).then(|| settings.draft()),
             settings,
             zone_id: prefs.zone,
             saved_prefs: prefs.clone(),
@@ -442,19 +442,19 @@ impl App {
         (id, job)
     }
 
-    // Reads the zones and monsters from the server data, then loads the zone last open.
+    // Reads the zones and monsters from the SQL folder, then loads the zone last open.
     fn load_catalog(&mut self, ctx: &egui::Context) {
         self.unload();
         let (game, sql) = (&self.settings.game_dir, &self.settings.sql_dir);
         if game.is_empty() || sql.is_empty() {
-            self.status = "Set the game and server data folders in Settings".into();
+            self.status = "Set the Game and SQL folders in Settings".into();
             return;
         }
         let (game, sql) = (
             std::path::PathBuf::from(game),
             std::path::PathBuf::from(sql),
         );
-        let (id, job) = self.start(ctx, "Reading the server data".into(), Step::Data);
+        let (id, job) = self.start(ctx, "Reading the SQL files".into(), Step::Data);
         let (tx, ctx) = (self.tx.clone(), ctx.clone());
         std::thread::spawn(move || {
             let catalog = crate::data::load(&game, &sql, &job);
@@ -475,7 +475,7 @@ impl App {
                 }
                 self.load_zone(ctx);
             }
-            Err(e) => self.status = format!("The server data can't be read: {e}"),
+            Err(e) => self.status = format!("The SQL folder can't be read: {e}"),
         }
     }
 
@@ -689,7 +689,7 @@ impl App {
                 if self.catalog.skipped > 0 {
                     let _ = write!(
                         self.status,
-                        ". {} server data statements could not be read",
+                        ". {} SQL statements could not be read",
                         self.catalog.skipped
                     );
                 }

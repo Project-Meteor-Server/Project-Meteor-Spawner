@@ -78,7 +78,7 @@ impl App {
                     .on_hover_text("Settings")
                     .clicked()
                 {
-                    self.settings_draft = Some(self.settings.clone());
+                    self.settings_draft = Some(self.settings.draft());
                     self.settings_error.clear();
                     self.caches.stale = true;
                 }
