@@ -116,6 +116,15 @@ struct Confirm {
     then: Pending,
 }
 
+// Where the open regions came from.
+#[derive(Clone, Copy, PartialEq)]
+enum Origin {
+    // The zone's region file, or nowhere when it has none and nothing to make regions from.
+    File,
+    // The legacy spawn points. No file holds the regions until they are saved.
+    Legacy,
+}
+
 // A region laid on the ground, kept until its outline or heights change.
 struct Draped {
     polygon: Vec<[f64; 2]>,
@@ -135,7 +144,7 @@ struct Flight {
 // What the loader thread reports. Each carries the number of the load it is about, since the
 // person may have moved on to another zone, or come back to this one with a new load.
 enum Msg {
-    Ground(u64, Result<(Arc<Ground>, Doc), String>),
+    Ground(u64, Result<Opened, String>),
     Progress(u64, Status),
     Catalog(u64, Result<Catalog, String>),
     Drawn(u64, Result<Scene, String>),
@@ -144,6 +153,14 @@ enum Msg {
     // How many bytes of each kind the cache folder holds, and what went wrong clearing it. Not
     // part of a load.
     Caches([u64; 3], Option<String>),
+}
+
+// A zone's collision and regions, the first thing a load has to show.
+struct Opened {
+    ground: Arc<Ground>,
+    doc: Doc,
+    // The zone has no region file: its regions were made from its legacy spawn points.
+    made: bool,
 }
 
 // The navmesh as it is drawn: what can be reached, with water and the ground monsters avoid
@@ -249,6 +266,7 @@ pub struct App {
     // What the navmesh has under a point, for the Under cursor card.
     floor: Option<Floor>,
     doc: Option<Doc>,
+    origin: Origin,
     dirty: bool,
     history: Vec<Doc>,
     selected: Option<String>,
@@ -311,7 +329,7 @@ impl App {
         let mut app = App {
             rs,
             catalog: Catalog::default(),
-            settings_draft: (!settings.missing().is_empty()).then(|| settings.clone()),
+            settings_draft: (!settings.missing().is_empty()).then(|| settings.draft()),
             settings,
             zone_id: prefs.zone,
             saved_prefs: prefs.clone(),
@@ -333,6 +351,7 @@ impl App {
             navmesh: 0,
             floor: None,
             doc: None,
+            origin: Origin::File,
             dirty: false,
             history: Vec::new(),
             selected: None,
@@ -377,6 +396,11 @@ impl App {
         self.catalog.zone(self.zone_id)
     }
 
+    // The regions were made from the legacy spawn points and are in no file yet.
+    fn made(&self) -> bool {
+        self.origin == Origin::Legacy
+    }
+
     fn selected_region(&self) -> Option<&Region> {
         let id = self.selected.as_deref()?;
         self.doc.as_ref()?.regions.iter().find(|r| r.id == id)
@@ -418,19 +442,19 @@ impl App {
         (id, job)
     }
 
-    // Reads the zones and monsters from the server data, then loads the zone last open.
+    // Reads the zones and monsters from the SQL folder, then loads the zone last open.
     fn load_catalog(&mut self, ctx: &egui::Context) {
         self.unload();
         let (game, sql) = (&self.settings.game_dir, &self.settings.sql_dir);
         if game.is_empty() || sql.is_empty() {
-            self.status = "Set the game and server data folders in Settings".into();
+            self.status = "Set the Game and SQL folders in Settings".into();
             return;
         }
         let (game, sql) = (
             std::path::PathBuf::from(game),
             std::path::PathBuf::from(sql),
         );
-        let (id, job) = self.start(ctx, "Reading the server data".into(), Step::Data);
+        let (id, job) = self.start(ctx, "Reading the SQL files".into(), Step::Data);
         let (tx, ctx) = (self.tx.clone(), ctx.clone());
         std::thread::spawn(move || {
             let catalog = crate::data::load(&game, &sql, &job);
@@ -451,7 +475,7 @@ impl App {
                 }
                 self.load_zone(ctx);
             }
-            Err(e) => self.status = format!("The server data can't be read: {e}"),
+            Err(e) => self.status = format!("The SQL folder can't be read: {e}"),
         }
     }
 
@@ -464,6 +488,7 @@ impl App {
         self.navmesh = 0;
         self.floor = None;
         self.doc = None;
+        self.origin = Origin::File;
         self.dirty = false;
         self.history.clear();
         self.selected = None;
@@ -501,6 +526,11 @@ impl App {
         let (tx, ctx) = (self.tx.clone(), ctx.clone());
         let game = std::path::PathBuf::from(&self.settings.game_dir);
         let seeds = self.catalog.zone_seeds(zone.id);
+        // What a zone with no region file has its first regions made from.
+        let legacy = self.catalog.legacy.get(&zone.id).cloned();
+        let legacy = legacy.unwrap_or_default();
+        let classes = legacy.iter().filter_map(|s| self.catalog.class(s.c));
+        let names: HashMap<u32, String> = classes.map(|c| (c.id, c.name.clone())).collect();
         let (kit, device, queue) = (
             self.kit.clone(),
             self.rs.device.clone(),
@@ -519,14 +549,20 @@ impl App {
                 let solid = crate::zone::cache::collision(zone.id, &game, &layouts, &job)?;
                 sources = solid.sources;
                 surfaces = solid.surfaces;
-                let doc = match regions.filter(|file| file.exists()) {
-                    Some(file) => Doc::parse(&read_capped(&file, MAX_REGION_BYTES)?)
-                        .map_err(|e| format!("{}: {e}", zone.region_file()))?,
-                    None => Doc::empty(zone.id, &zone.name),
-                };
-                Ok((Arc::new(Ground::new(solid.positions, solid.indices)), doc))
+                let ground = Arc::new(Ground::new(solid.positions, solid.indices));
+                let mut doc = Doc::empty(zone.id, &zone.name);
+                let mut made = false;
+                if let Some(file) = regions.filter(|file| file.exists()) {
+                    doc = Doc::parse(&read_capped(&file, MAX_REGION_BYTES)?)
+                        .map_err(|e| format!("{}: {e}", zone.region_file()))?;
+                } else {
+                    let height = |x, z, near| ground.height_at(x, z, near);
+                    doc.regions = crate::legacy::regions(&legacy, &names, height);
+                    made = !doc.regions.is_empty();
+                }
+                Ok(Opened { ground, doc, made })
             })();
-            let ground = result.as_ref().ok().map(|(g, _)| Arc::clone(g));
+            let ground = result.as_ref().ok().map(|o| Arc::clone(&o.ground));
             send(Msg::Ground(id, result));
             let Some(ground) = ground.filter(|_| !job.cancelled()) else {
                 return;
@@ -588,9 +624,9 @@ impl App {
         }
     }
 
-    fn show_ground(&mut self, result: Result<(Arc<Ground>, Doc), String>) {
+    fn show_ground(&mut self, result: Result<Opened, String>) {
         match result {
-            Ok((ground, doc)) => {
+            Ok(Opened { ground, doc, made }) => {
                 self.flight = None;
                 self.with_gfx(|g| {
                     g.set_terrain(&self.rs.device, Some((&ground.positions, &ground.indices)));
@@ -613,10 +649,12 @@ impl App {
                         (max.x - min.x).max(max.z - min.z) * 0.4,
                     );
                 }
-                let name = self.zone().map(|z| z.name.clone()).unwrap_or_default();
-                self.status = format!("{name}: {} regions", doc.regions.len());
                 self.ground = Some(ground);
                 self.doc = Some(doc);
+                if made {
+                    self.origin = Origin::Legacy;
+                }
+                self.status = self.zone_status();
             }
             Err(e) => {
                 self.loading = None;
@@ -626,12 +664,21 @@ impl App {
         self.scene_stale = true;
     }
 
-    fn show_zone(&mut self, drawn: Result<Scene, String>) {
-        let name = self.zone().map(|z| z.name.clone()).unwrap_or_default();
+    // The open zone and its regions in a line, for the status bar.
+    fn zone_status(&self) -> String {
+        let name = self.zone().map(|z| z.name.as_str()).unwrap_or_default();
         let regions = self.doc.as_ref().map_or(0, |d| d.regions.len());
+        if self.made() {
+            format!("{name}: {regions} regions made from the legacy spawn points, not saved yet")
+        } else {
+            format!("{name}: {regions} regions")
+        }
+    }
+
+    fn show_zone(&mut self, drawn: Result<Scene, String>) {
         match drawn {
             Ok(scene) => {
-                self.status = format!("{name}: {regions} regions");
+                self.status = self.zone_status();
                 if scene.skipped > 0 {
                     let _ = write!(
                         self.status,
@@ -642,7 +689,7 @@ impl App {
                 if self.catalog.skipped > 0 {
                     let _ = write!(
                         self.status,
-                        ". {} server data statements could not be read",
+                        ". {} SQL statements could not be read",
                         self.catalog.skipped
                     );
                 }
@@ -741,6 +788,7 @@ impl App {
         match std::fs::create_dir_all(dir).and_then(|()| std::fs::write(&path, doc.to_json())) {
             Ok(()) => {
                 self.dirty = false;
+                self.origin = Origin::File;
                 self.status = match issues.first() {
                     Some(first) => format!(
                         "Saved {}; {} warning(s): {first}",

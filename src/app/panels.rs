@@ -78,13 +78,15 @@ impl App {
                     .on_hover_text("Settings")
                     .clicked()
                 {
-                    self.settings_draft = Some(self.settings.clone());
+                    self.settings_draft = Some(self.settings.draft());
                     self.settings_error.clear();
                     self.caches.stale = true;
                 }
-                let can_save = self.doc.is_some() && self.dirty;
+                // Regions made from the legacy spawn points are in no file until they are saved.
+                let unsaved = self.dirty || self.made();
+                let can_save = self.doc.is_some() && unsaved;
                 let tip = format!("Save this zone's region file ({MOD}S)");
-                let save = if self.dirty {
+                let save = if unsaved {
                     theme::primary(ui, "Save", can_save)
                 } else {
                     theme::ghost(ui, "Save", can_save)
@@ -109,7 +111,12 @@ impl App {
         let ctx = ui.ctx().clone();
         let id = ui.scope_id().with("target");
         let drawing = self.tool == Tool::Draw;
-        ui.multiply_opacity(motion::appear(&ctx, id, drawing, motion::STATE));
+        ui.multiply_opacity(motion::appear(
+            &ctx,
+            id,
+            (drawing, self.made()),
+            motion::STATE,
+        ));
         ui.spacing_mut().item_spacing.x = 6.0;
         let class = self.picked_class().filter(|_| drawing);
         if let Some(class) = class {
@@ -124,6 +131,7 @@ impl App {
         let line = target_line(&Target {
             file: file.as_deref(),
             drawing: drawing.then(|| (class.map(|c| c.name.as_str()), self.draft.len())),
+            made: self.made(),
             unsaved: unsaved > 0.0,
         });
         let mut job = egui::text::LayoutJob::default();
@@ -771,6 +779,8 @@ struct Target<'a> {
     file: Option<&'a str>,
     // While the draw tool is on: the class being drawn, if one is picked, and the points placed.
     drawing: Option<(Option<&'a str>, usize)>,
+    // The regions were made from the legacy spawn points and the file isn't written yet.
+    made: bool,
     unsaved: bool,
 }
 
@@ -796,6 +806,13 @@ fn target_line(target: &Target<'_>) -> Vec<(Ink, String)> {
             }
         }
         None => match target.file {
+            Some(file) if target.made => {
+                add(
+                    Ink::Quiet,
+                    "Made from the legacy spawn points · not yet saved to ",
+                );
+                add(Ink::File, file);
+            }
             Some(file) => {
                 add(Ink::Quiet, "Writing to ");
                 add(Ink::File, file);
@@ -1436,6 +1453,7 @@ mod tests {
         let line = target_line(&Target {
             file: Some("128_sea0Field01.json"),
             drawing: None,
+            made: false,
             unsaved: false,
         });
         assert_eq!(
@@ -1448,11 +1466,32 @@ mod tests {
     }
 
     #[test]
+    fn the_header_says_when_the_regions_are_in_no_file_yet() {
+        let made = |drawing| {
+            said(&Target {
+                file: Some("128_sea0Field01.json"),
+                drawing,
+                made: true,
+                unsaved: false,
+            })
+        };
+        assert_eq!(
+            made(None),
+            "Made from the legacy spawn points · not yet saved to 128_sea0Field01.json"
+        );
+        assert_eq!(
+            made(Some((None, 0))),
+            "Drawing a region into 128_sea0Field01.json · 0 points"
+        );
+    }
+
+    #[test]
     fn the_header_says_what_is_being_drawn() {
         let drawing = |class, points| {
             said(&Target {
                 file: Some("128_sea0Field01.json"),
                 drawing: Some((class, points)),
+                made: false,
                 unsaved: false,
             })
         };
@@ -1478,11 +1517,13 @@ mod tests {
             let saved = target_line(&Target {
                 file,
                 drawing,
+                made: false,
                 unsaved: false,
             });
             let unsaved = target_line(&Target {
                 file,
                 drawing,
+                made: false,
                 unsaved: true,
             });
             assert!(saved.iter().all(|(ink, _)| *ink != Ink::Unsaved));
@@ -1499,6 +1540,7 @@ mod tests {
         let line = |drawing| Target {
             file: None,
             drawing,
+            made: false,
             unsaved: false,
         };
         assert_eq!(

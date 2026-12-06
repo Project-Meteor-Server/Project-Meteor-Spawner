@@ -10,7 +10,7 @@ pub const RECENT_MAX: usize = 8;
 // The chance a class joins an NM lottery at.
 pub const NM_CHANCE: f64 = 0.05;
 // The lowest and highest level a region's fields take.
-const LEVELS: (u32, u32) = (1, 99);
+pub const LEVELS: (u32, u32) = (1, 99);
 // The genera listed before the rest are asked for.
 pub const GENERA_SHOWN: usize = 10;
 
@@ -486,6 +486,7 @@ mod tests {
             c: class,
             p: [0.0; 3],
             lv: [low, high],
+            ..Default::default()
         }
     }
 

@@ -54,7 +54,8 @@ folder with the game's own materials, and falls back to the collision mesh when 
 walkable navmesh from the collision as the server's navgen tools do, on `rerecast`: tiles joined, drops off
 ledges, the ground monsters keep off, and what no spawn point reaches pruned. Monster models, fitting
 regions to the navmesh and the zone map from that editor are not in this app yet. Regions are laid on the collision
-mesh, which the drawn ground follows only roughly.
+mesh, which the drawn ground follows only roughly. A zone with no region file starts with regions made from
+the server's legacy spawn points.
 
 ### Stack
 
@@ -78,11 +79,13 @@ src/
     panels.rs   Header, tool and layer rail, region list, region properties, footer
     picker.rs   The class picker dialog
     dialogs.rs  Settings page, with its list of caches to clear, and the confirm dialog
-  settings.rs   The four folders: saved settings, SPAWNER_* environment variables, workspace defaults
+  settings.rs   The four folders: saved settings, SPAWNER_* environment variables, workspace defaults, the
+                sql folder found in what was picked, and Regions beside it when none is set
   data.rs       Zone and actor class catalog, legacy spawn points and the navmesh's seeds, built from
                 Meteor's SQL files and kept in the cache folder
   sql.rs        Replays MySQL dumps and seeds into tables in memory
   regions.rs    Region files: read, edit, write
+  legacy.rs     A zone's first regions, made from its legacy spawn points when it has no region file
   list.rs       The region list: numbers for regions that share a name, the filter, class groups
   pick.rs       The class picker: what it lists, in what order and words, and what a pick does to a region
   inspect.rs    What the right panel says: a region as a sentence, a zone's totals, the legacy classes

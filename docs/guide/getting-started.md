@@ -3,7 +3,8 @@
 ## What you need
 
 - **Your own copy of FINAL FANTASY XIV 1.23b.** The app ships no game data.
-- **A Project Meteor checkout,** for its `Data/sql` and `Data/spawn_regions` folders.
+- **A Project Meteor checkout,** for its `Data/sql` folder. Region files go in `Data/spawn_regions` beside
+  it. That folder need not be there yet.
 
 The app is built and tested on macOS. Windows and Linux share the code but have had less testing.
 
@@ -50,14 +51,21 @@ Judge size and memory by the release build only. Debug builds are much bigger an
 
 The app opens Settings and asks where things are:
 
-| Folder      | Needed | What it is                                                                 |
-| ----------- | ------ | -------------------------------------------------------------------------- |
-| Game        | yes    | The FINAL FANTASY XIV 1.x install, the folder with `client/` and `data/`. The zones and their collision are read from it. |
-| Server data | yes    | Meteor's `Data/sql`. The zone list, monsters and old spawn points are read from its SQL files and seeds. |
-| Regions     | yes    | Where region files are read and saved: Meteor's `Data/spawn_regions`.      |
-| Maps        | no     | Zone map images. Not used yet.                                             |
+| Folder  | Needed | What it is                                                                     |
+| ------- | ------ | ------------------------------------------------------------------------------ |
+| Game    | yes    | The FINAL FANTASY XIV 1.x install, the folder with `client/` and `data/`. The zones and their collision are read from it. |
+| SQL     | yes    | The folder named `sql` inside Meteor's `Data` folder, the one that holds `server_zones.sql`. The zone list, monsters and legacy spawn points are read from its SQL files and seeds. |
+| Regions | no     | Where region files are read and saved. Left empty, it is `spawn_regions` beside the SQL folder: Meteor's `Data/spawn_regions`. |
+| Maps    | no     | Zone map images. Not used yet.                                                 |
 
-To try the app without touching your server's files, point Regions at a copy of `Data/spawn_regions`.
+If you pick Meteor's `Data` folder or the whole checkout for SQL, the app takes the `sql` folder inside it.
+Settings says so under the field when a folder has no `.sql` files.
+
+You don't need region files to start. A zone with no file yet opens with regions
+[made from its legacy spawn points](region-files.md#a-zone-with-no-file-yet).
+
+To try the app without touching your server's files, point Regions at another folder: an empty one, or a copy
+of `Data/spawn_regions`.
 
 The app reads only the folders you give it. It writes only region files, and [what it keeps](#what-the-app-keeps)
 in the system cache folder. It never writes to the game folder.
@@ -66,12 +74,12 @@ in the system cache folder. It never writes to the game folder.
 
 You can also set a folder with an environment variable. A folder saved in Settings wins over the variable.
 
-| Folder      | Variable              |
-| ----------- | --------------------- |
-| Game        | `SPAWNER_GAME_DIR`    |
-| Server data | `SPAWNER_SQL_DIR`     |
-| Regions     | `SPAWNER_REGIONS_DIR` |
-| Maps        | `SPAWNER_MAPS_DIR`    |
+| Folder  | Variable              |
+| ------- | --------------------- |
+| Game    | `SPAWNER_GAME_DIR`    |
+| SQL     | `SPAWNER_SQL_DIR`     |
+| Regions | `SPAWNER_REGIONS_DIR` |
+| Maps    | `SPAWNER_MAPS_DIR`    |
 
 ## What the app keeps
 
