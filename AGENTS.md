@@ -116,7 +116,7 @@ src/
   xiv/          Game file readers: containers, sheets, the zone to layout map, layouts, models,
                 collision shapes, textures, weather timelines and their curves, and the translator
                 from the game's Direct3D 9 shader programs to WGSL
-assets/         Fonts and the icon font, built into the app, with their licenses
+assets/         Fonts and the icon font with their licenses, and the app icon, built into the app
 ```
 
 ## Commands
