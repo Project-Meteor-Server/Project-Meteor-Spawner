@@ -1,6 +1,7 @@
 // The editor: what is open, what is selected, and every change that can be made to it.
 
 mod dialogs;
+mod overlay;
 mod panels;
 mod scene;
 mod viewport;
@@ -11,9 +12,11 @@ use crate::gfx::{Fill, Gfx, NavVertex};
 use crate::ground::Ground;
 use crate::job::{Job, Status, Step};
 use crate::list::{Order, Show};
+use crate::navmesh::Floor;
 use crate::regions::{centroid, Doc, Region};
 use crate::settings::{self, Settings};
 use crate::theme::{self, motion};
+use crate::under::Handle;
 use crate::zonegfx::{Kit, Scene};
 use eframe::egui_wgpu::RenderState;
 use egui::{Align2, CornerRadius, Key, Margin, Rect, RichText, Stroke, Ui};
@@ -155,6 +158,7 @@ enum Msg {
 struct Walkable {
     vertices: Vec<NavVertex>,
     indices: Vec<u32>,
+    floor: Floor,
     failed: usize,
     seeds: usize,
     seeds_on: usize,
@@ -196,6 +200,7 @@ impl Walkable {
         Walkable {
             vertices,
             indices,
+            floor: Floor::new(mesh),
             failed: mesh.failed,
             seeds: mesh.seeds,
             seeds_on: mesh.seeds_on,
@@ -248,6 +253,8 @@ pub struct App {
     ground: Option<Arc<Ground>>,
     // Triangles in the navmesh on the GPU, 0 while there is none.
     navmesh: usize,
+    // What the navmesh has under a point, for the Under cursor card.
+    floor: Option<Floor>,
     doc: Option<Doc>,
     dirty: bool,
     history: Vec<Doc>,
@@ -256,6 +263,13 @@ pub struct App {
     tool: Tool,
     draft: Vec<Vec3>,
     hover: Option<Vec3>,
+    // The corner or edge dot of the selected region that the pointer is on.
+    handle: Option<Handle>,
+    // What the Under cursor card says. Kept once the pointer has left, so the card can fade out.
+    readout: Option<overlay::Readout>,
+    anchors: Option<overlay::Anchors>,
+    // The region in the bar under the selection. Kept once it is deselected, for the same reason.
+    bar: Option<Region>,
     drag: Option<Drag>,
     // The region whose fields are being typed in, so the whole run is one undo step.
     editing: Option<String>,
@@ -322,6 +336,7 @@ impl App {
             kit,
             ground: None,
             navmesh: 0,
+            floor: None,
             doc: None,
             dirty: false,
             history: Vec::new(),
@@ -330,6 +345,10 @@ impl App {
             tool: Tool::Select,
             draft: Vec::new(),
             hover: None,
+            handle: None,
+            readout: None,
+            anchors: None,
+            bar: None,
             drag: None,
             editing: None,
             left_tab: LeftTab::Regions,
@@ -448,12 +467,17 @@ impl App {
         }
         self.ground = None;
         self.navmesh = 0;
+        self.floor = None;
         self.doc = None;
         self.dirty = false;
         self.history.clear();
         self.selected = None;
         self.draft.clear();
         self.hover = None;
+        self.handle = None;
+        self.readout = None;
+        self.anchors = None;
+        self.bar = None;
         self.drag = None;
         self.editing = None;
         self.folded.clear();
@@ -635,6 +659,7 @@ impl App {
                 }
                 self.navmesh = w.indices.len() / 3;
                 self.with_gfx(|g| g.set_navmesh(&self.rs.device, Some((&w.vertices, &w.indices))));
+                self.floor = Some(w.floor);
             }
             Err(e) => {
                 let _ = write!(self.status, ". No navmesh: {e}");

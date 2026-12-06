@@ -1,24 +1,25 @@
-// The 3D view: camera input, mouse editing, and what floats over it.
+// The 3D view: camera input and mouse editing. What floats over it is overlay.rs.
 
 use super::{loading_card, App, Drag, LabelKind, Tool, HANDLE_PX};
 use crate::camera::{Camera, Move};
 use crate::gfx::{Draw, Globals};
 use crate::ground::Ground;
-use crate::regions::{closest_on_segment, point_in_polygon, polygon_area, round2, Num};
+use crate::regions::{closest_on_segment, point_in_polygon, round2, Num};
 use crate::theme::{self, motion};
+use crate::under::{self, Handle};
 use eframe::egui_wgpu;
 use egui::{CornerRadius, Key, Pos2, Rect, Sense, Stroke, Ui, Vec2};
 use glam::Vec3;
 
 // Where the view sits in the window, for turning world points into window points and back.
 #[derive(Clone, Copy)]
-struct View {
-    rect: Rect,
+pub(super) struct View {
+    pub(super) rect: Rect,
     aspect: f32,
 }
 
 impl View {
-    fn screen(self, camera: &Camera, p: Vec3) -> Option<Pos2> {
+    pub(super) fn screen(self, camera: &Camera, p: Vec3) -> Option<Pos2> {
         let [x, y] = camera.project(p, self.aspect)?;
         Some(self.rect.min + Vec2::new(x * self.rect.width(), y * self.rect.height()))
     }
@@ -58,6 +59,11 @@ impl App {
 
         self.advance_flight(ui.ctx());
         self.steer(ui, &response);
+        let ground = self.ground.clone();
+        match &ground {
+            Some(ground) => self.sync_anchors(ground),
+            None => self.anchors = None,
+        }
         self.pointer(ui, &response, view);
         if self.scene_stale {
             self.scene_stale = false;
@@ -65,12 +71,17 @@ impl App {
         }
 
         ui.painter().rect_filled(rect, 0.0, theme::SURFACE_2);
-        if let Some(ground) = self.ground.clone() {
+        if let Some(ground) = ground {
+            // The press or drag just handled may have changed the region or its shape.
+            self.sync_anchors(&ground);
             self.draw_scene(ui, &ground, view);
             self.paint_draft_preview(ui, view);
             self.paint_labels(ui, view);
+            self.paint_handles(ui, view);
         }
         self.paint_speed(ui, rect);
+        self.paint_readout(ui, rect);
+        self.selection_bar(ui, rect);
         let loading = motion::toggle(
             ui.ctx(),
             ui.scope_id().with("loading-shown"),
@@ -171,20 +182,22 @@ impl App {
     }
 
     fn pointer(&mut self, ui: &Ui, response: &egui::Response, view: View) {
-        let Some(ground) = self.ground.clone() else {
-            return;
-        };
         let pos = response
             .hover_pos()
             .or_else(|| response.interact_pointer_pos());
-        let Some(pos) = pos.filter(|_| self.doc.is_some()) else {
+        let (Some(ground), Some(pos)) = (self.ground.clone(), pos.filter(|_| self.doc.is_some()))
+        else {
             self.hover = None;
+            self.handle = None;
+            self.read_under(None);
             return;
         };
         let [fx, fy] = view.fraction(pos);
         let (origin, dir) = self.camera.ray(fx, fy, view.aspect);
         let hit = ground.raycast(origin.into(), dir.into()).map(Vec3::from);
         self.hover = hit.filter(|_| self.tool == Tool::Draw);
+        self.handle = self.handle_under(pos, view);
+        self.read_under(hit);
 
         if response.dragged_by(egui::PointerButton::Primary) {
             if let Some(hit) = hit {
@@ -195,7 +208,8 @@ impl App {
             self.drag = None;
         }
         if response.double_clicked() && self.tool == Tool::Select {
-            if let Some(hit) = hit {
+            // On a handle the two presses have done their work already.
+            if let Some(hit) = hit.filter(|_| self.handle.is_none()) {
                 self.insert_point(hit, hit.distance(origin));
             }
             return;
@@ -207,7 +221,7 @@ impl App {
             Tool::Draw => self.press_draw(pos, hit, view),
             Tool::Select => {
                 let modifiers = ui.input(|i| i.modifiers);
-                if !self.press_handle(&ground, pos, hit, view, modifiers) {
+                if !self.press_handle(hit, modifiers) {
                     self.select_under(hit);
                 }
             }
@@ -280,38 +294,38 @@ impl App {
         }
     }
 
-    // Starts a drag or removes a corner on the selected region. False if the press was not on it.
-    fn press_handle(
-        &mut self,
-        ground: &Ground,
-        pos: Pos2,
-        hit: Option<Vec3>,
-        view: View,
-        modifiers: egui::Modifiers,
-    ) -> bool {
+    // Starts a drag, adds a corner or removes one on the selected region. False if the press was
+    // not on it.
+    fn press_handle(&mut self, hit: Option<Vec3>, modifiers: egui::Modifiers) -> bool {
         let Some(r) = self.selected_region() else {
             return false;
         };
         let (id, poly) = (r.id.clone(), r.points());
-        let handle = poly
-            .iter()
-            .enumerate()
-            .filter_map(|(i, &p)| {
-                let at = view.screen(&self.camera, Self::vertex_pos(ground, r, p))?;
-                Some((i, at.distance(pos)))
-            })
-            .filter(|(_, d)| *d < HANDLE_PX)
-            .min_by(|a, b| a.1.total_cmp(&b.1));
-        if let Some((index, _)) = handle {
-            if !modifiers.alt {
-                self.record();
-                self.drag = Some(Drag::Vertex { id, index });
-            } else if poly.len() > 3 {
-                self.edit_region(&id, true, |r| {
-                    r.polygon.remove(index);
-                });
+        match self.handle {
+            Some(Handle::Corner(index)) => {
+                if !modifiers.alt {
+                    self.record();
+                    self.drag = Some(Drag::Vertex { id, index });
+                } else if poly.len() > 3 {
+                    self.edit_region(&id, true, |r| {
+                        r.polygon.remove(index);
+                    });
+                    self.handle = None;
+                }
+                return true;
             }
-            return true;
+            // The new corner is held at once, so the same press can drag it into place.
+            Some(Handle::Edge(edge)) if !modifiers.alt && !modifiers.shift => {
+                if let Some(middle) = under::edge_middle(&poly, edge) {
+                    let corner = [Num(round2(middle[0])), Num(round2(middle[1]))];
+                    let index = edge + 1;
+                    self.edit_region(&id, true, |r| r.polygon.insert(index, corner));
+                    self.drag = Some(Drag::Vertex { id, index });
+                    self.handle = Some(Handle::Corner(index));
+                    return true;
+                }
+            }
+            _ => {}
         }
         let Some(hit) = hit.filter(|_| modifiers.shift) else {
             return false;
@@ -325,19 +339,11 @@ impl App {
         true
     }
 
-    // Where regions overlap, the smallest one under the click wins.
     fn select_under(&mut self, hit: Option<Vec3>) {
         let Some(hit) = hit else { return };
-        let (x, z) = (f64::from(hit.x), f64::from(hit.z));
-        let under = self.doc.as_ref().and_then(|d| {
-            d.regions
-                .iter()
-                .map(|r| (r, r.points()))
-                .filter(|(_, poly)| point_in_polygon(x, z, poly))
-                .min_by(|a, b| polygon_area(&a.1).total_cmp(&polygon_area(&b.1)))
-                .map(|(r, _)| r.id.clone())
-        });
-        self.select(under);
+        let regions = self.doc.as_ref().map_or(&[][..], |d| &d.regions);
+        let under = under::region_at(regions, f64::from(hit.x), f64::from(hit.z));
+        self.select(under.map(|i| regions[i].id.clone()));
     }
 
     fn paint_draft_preview(&self, ui: &Ui, view: View) {

@@ -32,6 +32,8 @@ pub const SHADOW: Color32 = Color32::from_black_alpha(115);
 pub const LABEL_BG: Color32 = Color32::from_rgba_premultiplied(4, 4, 6, 184);
 pub const LABEL_NM_BG: Color32 = Color32::from_rgba_premultiplied(36, 30, 14, 230);
 pub const LABEL_LEGACY_BG: Color32 = Color32::from_rgba_premultiplied(14, 22, 37, 217);
+// The back of what floats over the 3D view: SURFACE_1, a little see-through.
+pub const HUD_BG: Color32 = Color32::from_rgba_premultiplied(7, 8, 11, 224);
 
 pub const FS_XS: f32 = 11.0;
 pub const FS_SM: f32 = 12.5;
@@ -830,6 +832,78 @@ pub fn key_cap(painter: &egui::Painter, right: egui::Pos2, key: &str) {
         egui::StrokeKind::Inside,
     );
     painter.galley(rect.center() - galley.size() / 2.0, galley, TEXT_MUTED);
+}
+
+// A short upright hairline between the parts of a bar.
+pub fn rule(ui: &mut Ui) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(1.0, 18.0), Sense::hover());
+    ui.painter().rect_filled(rect, 0.0, LINE_STRONG);
+}
+
+// A button with no outline, for a bar over the view: an icon, a word, and the key that does the
+// same when there is one. `danger` is for what is not to be clicked lightly.
+pub fn bar_button(
+    ui: &mut Ui,
+    glyph: &str,
+    text: &str,
+    key: Option<&str>,
+    danger: bool,
+) -> Response {
+    const PAD: f32 = 8.0;
+    const ICON: f32 = 14.0;
+    const GAP: f32 = 6.0;
+    let font = FontId::proportional(FS_SM);
+    let words = ui.painter().layout_no_wrap(text.to_owned(), font, TEXT);
+    let cap = key.map_or(0.0, |key| {
+        let key = ui
+            .painter()
+            .layout_no_wrap(key.to_owned(), mono(FS_XS), TEXT);
+        GAP + key.size().x + 10.0
+    });
+    let width = PAD + ICON + GAP + words.size().x + cap + PAD;
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, BUTTON_H), Sense::click());
+    if ui.is_rect_visible(rect) {
+        let ctx = ui.ctx();
+        let hover = motion::toggle(
+            ctx,
+            response.id.with("hover"),
+            response.hovered(),
+            motion::FAST,
+        );
+        let down = response.is_pointer_button_down_on();
+        let press = motion::toggle(ctx, response.id.with("press"), down, motion::FAST);
+        let ink = if danger {
+            DANGER
+        } else {
+            mix(TEXT_MUTED, TEXT_STRONG, hover)
+        };
+        let painter = ui.painter();
+        painter.rect_filled(
+            rect.shrink(press),
+            CornerRadius::same(R),
+            SURFACE_3.gamma_multiply(hover),
+        );
+        painter.text(
+            egui::pos2(rect.left() + PAD + ICON / 2.0, rect.center().y),
+            egui::Align2::CENTER_CENTER,
+            glyph,
+            icons(ICON),
+            ink,
+        );
+        let at = egui::pos2(
+            rect.left() + PAD + ICON + GAP,
+            rect.center().y - words.size().y / 2.0,
+        );
+        painter.galley_with_override_text_color(at, words, ink);
+        if let Some(key) = key {
+            key_cap(
+                painter,
+                egui::pos2(rect.right() - PAD, rect.center().y),
+                key,
+            );
+        }
+    }
+    response
 }
 
 // The height of one line of a form, and of the number fields in it.

@@ -7,10 +7,12 @@
 // fixes, which live in its own repository.
 
 mod cache;
+mod floor;
 mod grid;
 mod join;
 
 pub use cache::load_or_build;
+pub use floor::{Floor, Footing};
 
 use crate::job::{Job, Step};
 use crate::xiv::collision::{Group, Soup};

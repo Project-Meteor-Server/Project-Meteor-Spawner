@@ -386,7 +386,7 @@ impl App {
     }
 
     // The number the list shows after the region's name, when other regions share the name.
-    fn listed_number(&self, region: &Region) -> Option<String> {
+    pub(super) fn listed_number(&self, region: &Region) -> Option<String> {
         let regions = self.doc.as_ref().map_or(&[][..], |d| &d.regions);
         let at = regions.iter().position(|r| r.id == region.id)?;
         let number = list::numbers(regions).get(at).copied()?;
@@ -508,9 +508,7 @@ impl App {
             motion::STATE,
         );
         ui.multiply_opacity(shown);
-        if region_title(ui, &mut edited, number.as_deref(), &issues) {
-            self.frame_region(&region.id);
-        }
+        region_title(ui, &mut edited, number.as_deref(), &issues);
         let under_title = Margin {
             top: 0,
             ..Margin::same(12)
@@ -618,13 +616,6 @@ impl App {
             key_hints(ui, &hints(&now), room);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.add_space(12.0);
-                if let Some(h) = self.hover.filter(|_| self.tool == Tool::Draw) {
-                    ui.label(
-                        RichText::new(format!("{:.1}, {:.1}, {:.1}", h.x, h.y, h.z))
-                            .font(theme::mono(theme::FS_XS))
-                            .color(theme::TEXT_FAINT),
-                    );
-                }
                 let status = if self.status.is_empty() {
                     "Ready"
                 } else {
@@ -665,8 +656,8 @@ const MOVE_REGION: Hint = Hint {
     does: "moves the region",
 };
 const ADD_CORNER: Hint = Hint {
-    keys: "Double-click",
-    does: "an edge to add a corner",
+    keys: "Click",
+    does: "an edge dot to add a corner",
 };
 const REMOVE_CORNER: Hint = Hint {
     keys: "Alt-click",
@@ -981,7 +972,7 @@ const PERCENT: Bounds = Bounds {
 const USE_TIP: &str = "Pick another class in Actor classes to change this region's";
 
 // A whole number's field, `width` wide. `bad` marks a value that is part of a problem.
-fn whole(ui: &mut Ui, value: &mut u32, (lo, hi): (u32, u32), width: f32, bad: bool) {
+pub(super) fn whole(ui: &mut Ui, value: &mut u32, (lo, hi): (u32, u32), width: f32, bad: bool) {
     let mut number = f64::from(*value);
     let size = Vec2::new(width, theme::FIELD_H);
     if theme::number::field(ui, &mut number, Bounds::whole(lo, hi), size, bad) {
@@ -989,7 +980,7 @@ fn whole(ui: &mut Ui, value: &mut u32, (lo, hi): (u32, u32), width: f32, bad: bo
     }
 }
 
-fn muted(ui: &mut Ui, text: &str) {
+pub(super) fn muted(ui: &mut Ui, text: &str) {
     ui.label(
         RichText::new(text)
             .size(theme::FS_SM)
@@ -1006,7 +997,7 @@ fn value(ui: &mut Ui, text: String) {
     );
 }
 
-fn swatch(ui: &mut Ui, class: u32) {
+pub(super) fn swatch(ui: &mut Ui, class: u32) {
     let (rect, _) = ui.allocate_exact_size(Vec2::splat(8.0), Sense::hover());
     ui.painter()
         .rect_filled(rect, CornerRadius::same(2), theme::class_color(class));
@@ -1019,16 +1010,12 @@ fn field_problem(ui: &mut Ui, issue: Issue, issues: &[Issue]) {
     theme::problem(ui, issue, issues.contains(&issue), &text, indent);
 }
 
-// The region's name, edited in place, what marks it, and a button that flies the camera to the
-// region. True when that was clicked. `number` is what the list shows after the name.
-fn region_title(ui: &mut Ui, edited: &mut Region, number: Option<&str>, issues: &[Issue]) -> bool {
-    let mut frame = false;
+// The region's name, edited in place, and what marks it. `number` is what the list shows after
+// the name.
+fn region_title(ui: &mut Ui, edited: &mut Region, number: Option<&str>, issues: &[Issue]) {
     let size = Vec2::new(ui.available_width(), theme::HEADER_H);
     ui.allocate_ui_with_layout(size, Layout::right_to_left(Align::Center), |ui| {
-        ui.add_space(8.0);
-        frame = theme::icon_button(ui, icon::FRAME, false, true)
-            .on_hover_text("Frame selected region (F)")
-            .clicked();
+        ui.add_space(12.0);
         if !issues.is_empty() {
             // Only the count, to leave the name its room. The fields below say what is wrong.
             let count = issues.len().to_string();
@@ -1045,7 +1032,6 @@ fn region_title(ui: &mut Ui, edited: &mut Region, number: Option<&str>, issues: 
             theme::title_edit(ui, &mut edited.name, number);
         });
     });
-    frame
 }
 
 // The region in a sentence: its numbers bright, what is wrong in red.

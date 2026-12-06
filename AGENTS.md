@@ -73,6 +73,8 @@ src/
   app/
     scene.rs    Regions turned into fill, outlines, dots and labels for the 3D view
     viewport.rs The 3D view: camera input, mouse editing
+    overlay.rs  What floats over the 3D view: corners and edge dots, the selection bar, the Under cursor
+                card
     panels.rs   Header, tool and layer rail, region and class lists, region properties, footer
     dialogs.rs  Settings page and the confirm dialog
   settings.rs   The four folders: saved settings, SPAWNER_* environment variables, workspace defaults
@@ -83,11 +85,14 @@ src/
   list.rs       The region list: numbers for regions that share a name, the filter, class groups
   inspect.rs    What the right panel says: a region as a sentence, a zone's totals, the legacy classes
                 with no region yet
+  under.rs      What the pointer is over in the 3D view: a corner or edge dot, a region, the nearest
+                legacy spawn
   job.rs        A load's steps and progress, and stopping it when another load starts
   navmesh.rs    Sorts collision into floor, wall and water and builds the navmesh's tiles, as navgen does
   navmesh/
     join.rs     Joins the tiles, adds drops off ledges and prunes what no seed reaches
     grid.rs     Collision binned for the probe and drop tests
+    floor.rs    What the navmesh has under a point: ground, water or ground monsters keep off
     cache.rs    Built navmeshes kept per zone in the cache folder
   ground.rs     Collision triangles in a grid: ray picks and ground height
   drape.rs      Lays a region's fill and outline onto the collision triangles

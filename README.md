@@ -126,8 +126,17 @@ row to read why. **NM** and **Problems** under the filter list only those.
 | Click a region             | Select it               |
 | Drag a corner              | Move the corner         |
 | `Shift`-drag inside        | Move the whole region   |
+| Click an edge dot          | Add a corner there; keep the button down to drag it into place |
 | Double-click an edge       | Add a corner            |
 | `Alt`-click a corner       | Remove the corner       |
+
+The selected region shows its corners, and a dot in the middle of every edge long enough to carry one. The
+corner under the pointer names itself: which corner it is and where it stands. A bar at the bottom of the view
+holds how many monsters the region keeps up, their levels, **Frame** and **Delete**.
+
+The **Under cursor** card in the view's top right corner says what the pointer is on, with either tool: the
+place, what the navmesh has there (walkable ground, water, ground monsters keep off, or nothing), the region and
+its corner, and the nearest legacy spawn point.
 
 The panel on the right says what the selected region does in a sentence, then holds its name, class, how many
 monsters it keeps up, their levels, how long they take to come back, and its notorious monster lottery. A

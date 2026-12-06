@@ -28,7 +28,7 @@ fn rgba(c: [f32; 3], a: f32) -> [f32; 4] {
     [c[0], c[1], c[2], a]
 }
 
-fn level_range(lo: u32, hi: u32) -> String {
+pub(super) fn level_range(lo: u32, hi: u32) -> String {
     if lo == hi {
         lo.to_string()
     } else {
@@ -139,7 +139,8 @@ fn region_markers(ground: &Ground, r: &Region, poly: &[[f64; 2]], on: bool, out:
     });
 }
 
-// The selected region's corner handles and its NM lottery, set out in a ring at the middle.
+// The selected region's NM lottery, set out in a ring at the middle. Its corners are painted over
+// the view, in overlay.rs.
 fn selected_markers(ground: &Ground, r: &Region, poly: &[[f64; 2]], out: &mut Shapes) {
     let hint = r.y_hint().map(|y| y as f32);
     let c = centroid(poly);
@@ -163,12 +164,6 @@ fn selected_markers(ground: &Ground, r: &Region, poly: &[[f64; 2]], out: &mut Sh
             range: 5000.0,
         });
     }
-    let accent = rgba(theme::rgb(theme::ACCENT), 1.0);
-    out.points.extend(poly.iter().map(|&p| PointInstance {
-        pos: App::vertex_pos(ground, r, p).into(),
-        size: HANDLE_PX / 2.0,
-        color: accent,
-    }));
 }
 
 impl App {
