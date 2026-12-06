@@ -2,10 +2,11 @@
 
 use super::{App, LeftTab, Scope, Tool, MOD};
 use crate::data::{ActorClass, Zone};
+use crate::list::{self, Line, Order, Query, Show};
 use crate::regions::{polygon_area, Nm, Num, Region};
 use crate::theme::motion;
 use crate::theme::number::Bounds;
-use crate::theme::{self, icon};
+use crate::theme::{self, icon, Mark};
 use egui::{
     Align, Color32, CornerRadius, FontId, Layout, Margin, Rect, RichText, Sense, Stroke,
     StrokeKind, Ui, Vec2,
@@ -265,53 +266,130 @@ impl App {
     }
 
     pub(super) fn region_list(&mut self, ui: &mut Ui) {
-        let mut clicked = None;
-        let mut framed = None;
-        egui::Frame::new()
-            .inner_margin(Margin::symmetric(8, 8))
-            .show(ui, |ui| {
-                ui.spacing_mut().item_spacing.y = 0.0;
-                let Some(doc) = &self.doc else { return };
-                if doc.regions.is_empty() {
-                    theme::hint(ui, "No regions yet. Pick an actor class, then draw (R).");
-                    return;
-                }
-                egui::ScrollArea::vertical().auto_shrink(false).show_rows(
-                    ui,
-                    28.0,
-                    doc.regions.len(),
-                    |ui, range| {
-                        for r in &doc.regions[range] {
-                            let levels = format!("{}–{}", r.min_level, r.max_level);
-                            let meta = format!("×{} · {levels}", r.max_up);
-                            let on = self.selected.as_deref() == Some(r.id.as_str());
-                            let row = theme::row(
-                                ui,
-                                &theme::Row {
-                                    key: egui::Id::unique(("region", &r.id)),
-                                    swatch: Some(theme::class_color(r.actor_class_id)),
-                                    star: !r.nm.is_empty(),
-                                    name: &r.name,
-                                    meta: &meta,
-                                    on,
-                                },
-                            );
-                            if row.double_clicked() {
-                                framed = Some(r.id.clone());
-                            } else if row.clicked() {
-                                clicked = Some(r.id.clone());
-                            }
-                        }
-                    },
-                );
+        let pad = egui::Frame::new().inner_margin(Margin::same(8));
+        let Some(doc) = &self.doc else { return };
+        if doc.regions.is_empty() {
+            pad.show(ui, |ui| {
+                theme::hint(ui, "No regions yet. Pick an actor class, then draw (R).");
             });
-        if let Some(id) = clicked {
-            self.select(Some(id));
+            return;
         }
-        if let Some(id) = framed {
+        let (nm, problems) = list::marks(&doc.regions);
+        pad.show(ui, |ui| self.list_controls(ui, nm, problems));
+        theme::hairline(ui);
+        let mut picked = Picked::default();
+        pad.show(ui, |ui| picked = self.list_rows(ui));
+
+        if let Some(class) = picked.fold {
+            if !self.folded.remove(&class) {
+                self.folded.insert(class);
+            }
+        }
+        if let Some(id) = picked.frame {
             self.select(Some(id.clone()));
             self.frame_region(&id);
+        } else if picked.select.is_some() {
+            self.select(picked.select);
         }
+    }
+
+    // The filter, the chips that narrow the list, and the switch between its two orders.
+    fn list_controls(&mut self, ui: &mut Ui, nm: usize, problems: usize) {
+        ui.spacing_mut().item_spacing = Vec2::new(6.0, 8.0);
+        filter_field(ui, &mut self.region_filter);
+        ui.horizontal(|ui| {
+            let chips = [
+                (Show::Nm, Mark::Star, "NM", nm, NM_TIP),
+                (
+                    Show::Problems,
+                    Mark::Dot,
+                    "Problems",
+                    problems,
+                    PROBLEMS_TIP,
+                ),
+            ];
+            for (show, mark, text, count, tip) in chips {
+                let chip = theme::Chip {
+                    mark,
+                    text,
+                    count,
+                    on: self.region_show == show,
+                };
+                if theme::chip(ui, &chip).on_hover_text(tip).clicked() {
+                    self.region_show = self.region_show.toggled(show);
+                }
+            }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let (text, tip, other) = match self.prefs.order {
+                    Order::ByClass => ("By class", BY_CLASS_TIP, Order::File),
+                    Order::File => ("File order", FILE_ORDER_TIP, Order::ByClass),
+                };
+                if theme::quiet(ui, text).on_hover_text(tip).clicked() {
+                    self.prefs.order = other;
+                }
+            });
+        });
+    }
+
+    fn list_rows(&self, ui: &mut Ui) -> Picked {
+        let mut picked = Picked::default();
+        let Some(doc) = &self.doc else { return picked };
+        let numbers = list::numbers(&doc.regions);
+        let query = Query::new(&self.region_filter);
+        let view = list::View {
+            query: &query,
+            show: self.region_show,
+            order: self.prefs.order,
+            folded: &self.folded,
+        };
+        let class_name = |id| self.catalog.class(id).map_or("", |c| c.name.as_str());
+        let lines = list::lines(&doc.regions, &numbers, &view, class_name);
+        if lines.is_empty() {
+            theme::hint(ui, nothing_listed(&query, self.region_show));
+            return picked;
+        }
+        let selected = self.selected_region();
+        ui.spacing_mut().item_spacing.y = 0.0;
+        let rows = egui::ScrollArea::vertical().auto_shrink(false);
+        rows.show_rows(ui, 28.0, lines.len(), |ui, range| {
+            for line in &lines[range] {
+                match *line {
+                    Line::Group { class, count, open } => {
+                        let name = list::class_label(class, class_name(class));
+                        let heading = theme::Heading {
+                            key: egui::Id::unique(("group", class)),
+                            swatch: theme::class_color(class),
+                            name: &name,
+                            count,
+                            open,
+                            on: !open && selected.is_some_and(|r| r.actor_class_id == class),
+                        };
+                        if theme::heading(ui, &heading).clicked() {
+                            picked.fold = Some(class);
+                        }
+                    }
+                    Line::Region(i) => {
+                        let r = &doc.regions[i];
+                        let on = selected.is_some_and(|s| s.id == r.id);
+                        let row = region_row(ui, r, numbers[i], view.order, on);
+                        if row.double_clicked() {
+                            picked.frame = Some(r.id.clone());
+                        } else if row.clicked() {
+                            picked.select = Some(r.id.clone());
+                        }
+                    }
+                }
+            }
+        });
+        picked
+    }
+
+    // The region's name as the list shows it: numbered when other regions share the name.
+    fn listed_name(&self, region: &Region) -> String {
+        let regions = self.doc.as_ref().map_or(&[][..], |d| &d.regions);
+        let at = regions.iter().position(|r| r.id == region.id);
+        let number = at.and_then(|i| list::numbers(regions).get(i).copied());
+        list::shown_name(region, number.unwrap_or(1))
     }
 
     pub(super) fn class_list(&mut self, ui: &mut Ui) {
@@ -368,6 +446,7 @@ impl App {
                                     key: egui::Id::unique(("class", c.id)),
                                     swatch: Some(theme::class_color(c.id)),
                                     star: c.nm,
+                                    problem: false,
                                     name: &c.name,
                                     meta: &meta,
                                     on: self.class_id == Some(c.id),
@@ -425,7 +504,7 @@ impl App {
             motion::STATE,
         );
         ui.multiply_opacity(shown);
-        if region_title(ui, &region) {
+        if region_title(ui, &region, &self.listed_name(&region)) {
             self.frame_region(&region.id);
         }
         theme::hairline(ui);
@@ -799,6 +878,80 @@ const HELP_CAMERA: &str =
 const HELP_REGIONS: &str = "click one to select it. Pick an actor class on the left, then press R \
                             (or the draw tool) and click points on the ground.";
 
+const NM_TIP: &str = "Only regions with an NM lottery";
+const PROBLEMS_TIP: &str = "Only regions the server would trip on";
+const BY_CLASS_TIP: &str = "Grouped by class. Click for the file's order.";
+const FILE_ORDER_TIP: &str = "In the file's order. Click to group by class.";
+
+// What a frame's clicks in the region list ask for.
+#[derive(Default)]
+struct Picked {
+    select: Option<String>,
+    frame: Option<String>,
+    // The class whose group to fold away or open.
+    fold: Option<u32>,
+}
+
+// One region's row. Its swatch is left to the heading when the list is grouped.
+fn region_row(ui: &mut Ui, r: &Region, number: u32, order: Order, on: bool) -> egui::Response {
+    let issues = r.issues();
+    let name = list::shown_name(r, number);
+    let meta = format!("×{} · {}–{}", r.max_up, r.min_level, r.max_level);
+    let row = theme::Row {
+        key: egui::Id::unique(("region", &r.id)),
+        swatch: (order == Order::File).then(|| theme::class_color(r.actor_class_id)),
+        star: !r.nm.is_empty(),
+        problem: !issues.is_empty(),
+        name: &name,
+        meta: &meta,
+        on,
+    };
+    let row = theme::row(ui, &row);
+    if issues.is_empty() {
+        row
+    } else {
+        row.on_hover_text(issues.join("\n"))
+    }
+}
+
+pub(super) fn region_filter_id() -> egui::Id {
+    egui::Id::unique("region-filter")
+}
+
+// The box that filters the region list. `/` puts the cursor in it, and Esc empties it and leaves.
+fn filter_field(ui: &mut Ui, text: &mut String) {
+    let edit = egui::TextEdit::singleline(text)
+        .id(region_filter_id())
+        .hint_text("Filter by name, class or level")
+        .desired_width(f32::INFINITY)
+        .margin(Margin::symmetric(8, 5))
+        // Esc is left to this box. Otherwise egui drops the focus first, and the key goes on to
+        // deselect the region.
+        .event_filter(egui::EventFilter {
+            tab: false,
+            horizontal_arrows: true,
+            vertical_arrows: true,
+            escape: true,
+        });
+    let field = ui.add(edit);
+    if field.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+        text.clear();
+        field.surrender_focus();
+    } else if text.is_empty() && !field.has_focus() {
+        let right = field.rect.right_center() - Vec2::new(6.0, 0.0);
+        theme::key_cap(ui.painter(), right, "/");
+    }
+}
+
+// What the list says when the filter or a chip leaves it empty.
+fn nothing_listed(query: &Query, show: Show) -> &'static str {
+    match (query.is_empty(), show) {
+        (false, _) => "No region matches. Esc in the filter clears it.",
+        (true, Show::Nm) => "No region here has an NM lottery.",
+        (true, Show::Problems | Show::All) => "No region has a problem.",
+    }
+}
+
 fn section(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
     let frame = egui::Frame::new().inner_margin(Margin::same(12));
     frame.show(ui, |ui| {
@@ -827,8 +980,9 @@ fn number(ui: &mut Ui, text: &str, value: &mut u32, lo: u32, hi: u32) {
     });
 }
 
-// The region's name, and a button that flies the camera to it. True when that was clicked.
-fn region_title(ui: &mut Ui, region: &Region) -> bool {
+// The region's name as the list has it, and a button that flies the camera to the region. True
+// when that was clicked.
+fn region_title(ui: &mut Ui, region: &Region, name: &str) -> bool {
     let mut frame = false;
     let size = Vec2::new(ui.available_width(), theme::HEADER_H);
     ui.allocate_ui_with_layout(size, Layout::right_to_left(Align::Center), |ui| {
@@ -842,9 +996,7 @@ fn region_title(ui: &mut Ui, region: &Region) -> bool {
             let color = theme::class_color(region.actor_class_id);
             ui.painter()
                 .rect_filled(swatch, CornerRadius::same(2), color);
-            let name = RichText::new(&region.name)
-                .color(theme::TEXT_STRONG)
-                .strong();
+            let name = RichText::new(name).color(theme::TEXT_STRONG).strong();
             ui.add(egui::Label::new(name).truncate());
         });
     });

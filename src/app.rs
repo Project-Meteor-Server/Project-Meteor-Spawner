@@ -10,6 +10,7 @@ use crate::data::{ActorClass, Catalog, Zone};
 use crate::gfx::{Fill, Gfx, NavVertex};
 use crate::ground::Ground;
 use crate::job::{Job, Status, Step};
+use crate::list::{Order, Show};
 use crate::regions::{centroid, Doc, Region};
 use crate::settings::{self, Settings};
 use crate::theme::{self, motion};
@@ -43,6 +44,7 @@ struct Prefs {
     navmesh: bool,
     speed: f32,
     reduce_motion: bool,
+    order: Order,
 }
 
 impl Default for Prefs {
@@ -53,6 +55,7 @@ impl Default for Prefs {
             navmesh: true,
             speed: 25.0,
             reduce_motion: false,
+            order: Order::ByClass,
         }
     }
 }
@@ -257,6 +260,10 @@ pub struct App {
     // The region whose fields are being typed in, so the whole run is one undo step.
     editing: Option<String>,
     left_tab: LeftTab,
+    region_filter: String,
+    region_show: Show,
+    // Classes whose regions are folded away in the list.
+    folded: HashSet<u32>,
     class_filter: String,
     class_scope: Scope,
     status: String,
@@ -326,6 +333,9 @@ impl App {
             drag: None,
             editing: None,
             left_tab: LeftTab::Regions,
+            region_filter: String::new(),
+            region_show: Show::All,
+            folded: HashSet::new(),
             class_filter: String::new(),
             class_scope: Scope::Pools,
             status: String::new(),
@@ -446,6 +456,9 @@ impl App {
         self.hover = None;
         self.drag = None;
         self.editing = None;
+        self.folded.clear();
+        self.region_filter.clear();
+        self.region_show = Show::All;
         self.labels.clear();
         self.draped.clear();
         self.scene_stale = true;
@@ -853,7 +866,7 @@ impl App {
             return;
         }
         let typing = ctx.text_edit_focused();
-        let (save, undo, enter, escape, backspace, f, r) = ctx.input(|i| {
+        let (save, undo, enter, escape, backspace, f, r, slash) = ctx.input(|i| {
             let plain = !i.modifiers.command && !i.modifiers.ctrl;
             // A held key repeats; only the first press should toggle a tool.
             let tapped = |key: Key| {
@@ -875,6 +888,7 @@ impl App {
                 i.key_pressed(Key::Backspace),
                 plain && tapped(Key::F),
                 plain && tapped(Key::R),
+                plain && tapped(Key::Slash),
             )
         });
         if save {
@@ -908,6 +922,14 @@ impl App {
                 Tool::Select
             } else {
                 Tool::Draw
+            });
+        } else if slash && self.doc.as_ref().is_some_and(|d| !d.regions.is_empty()) {
+            self.left_tab = LeftTab::Regions;
+            ctx.memory_mut(|m| m.request_focus(panels::region_filter_id()));
+            // The key's own character would otherwise be typed into the filter.
+            ctx.input_mut(|i| {
+                i.events
+                    .retain(|e| !matches!(e, egui::Event::Text(t) if t == "/"));
             });
         }
     }

@@ -80,6 +80,7 @@ src/
                 Meteor's SQL files and kept in the cache folder
   sql.rs        Replays MySQL dumps and seeds into tables in memory
   regions.rs    Region files: read, edit, write
+  list.rs       The region list: numbers for regions that share a name, the filter, class groups
   job.rs        A load's steps and progress, and stopping it when another load starts
   navmesh.rs    Sorts collision into floor, wall and water and builds the navmesh's tiles, as navgen does
   navmesh/

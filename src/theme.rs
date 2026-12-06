@@ -553,22 +553,15 @@ pub struct Row<'a> {
     pub key: egui::Id,
     pub swatch: Option<Color32>,
     pub star: bool,
+    // A red dot beside the meta, which turns red too.
+    pub problem: bool,
     pub name: &'a str,
     pub meta: &'a str,
     pub on: bool,
 }
 
-// A 28px list row. The active one gets a lighter fill and an accent bar.
-pub fn row(ui: &mut Ui, row: &Row<'_>) -> Response {
-    let (rect, response) =
-        ui.allocate_exact_size(Vec2::new(ui.available_width(), 28.0), Sense::click());
-    if !ui.is_rect_visible(rect) {
-        return response;
-    }
-    let painter = ui.painter_at(rect);
-    let ctx = ui.ctx();
-    let hover = motion::toggle(ctx, row.key.with("hover"), response.hovered(), motion::FAST);
-    let lit = motion::toggle(ctx, row.key.with("on"), row.on, motion::STATE);
+// The fill under a list row or heading, and the accent bar of the active one.
+fn row_back(painter: &egui::Painter, rect: egui::Rect, hover: f32, lit: f32) {
     painter.rect_filled(
         rect,
         CornerRadius::same(R),
@@ -582,40 +575,239 @@ pub fn row(ui: &mut Ui, row: &Row<'_>) -> Response {
         );
         painter.rect_filled(bar, CornerRadius::same(1), ACCENT);
     }
-    let mut x = rect.left() + 10.0;
+}
+
+// A 28px list row. The active one gets a lighter fill and an accent bar. The name starts at the
+// same place with or without a swatch, so rows under a heading line up with its swatch.
+pub fn row(ui: &mut Ui, row: &Row<'_>) -> Response {
+    let (rect, response) =
+        ui.allocate_exact_size(Vec2::new(ui.available_width(), 28.0), Sense::click());
+    if !ui.is_rect_visible(rect) {
+        return response;
+    }
+    let painter = ui.painter_at(rect);
+    let ctx = ui.ctx();
+    let hover = motion::toggle(ctx, row.key.with("hover"), response.hovered(), motion::FAST);
+    let lit = motion::toggle(ctx, row.key.with("on"), row.on, motion::STATE);
+    row_back(&painter, rect, hover, lit);
     let y = rect.center().y;
     if let Some(color) = row.swatch {
         painter.rect_filled(
-            egui::Rect::from_min_size(egui::pos2(x, y - 4.0), Vec2::splat(8.0)),
+            egui::Rect::from_min_size(egui::pos2(rect.left() + 10.0, y - 4.0), Vec2::splat(8.0)),
             CornerRadius::same(2),
             color,
         );
-        x += 16.0;
+    }
+    let quiet = if row.problem { DANGER } else { TEXT_FAINT };
+    let meta = painter.layout_no_wrap(row.meta.to_owned(), mono(FS_XS), quiet);
+    let mut right = rect.right() - 8.0 - meta.size().x;
+    painter.galley(egui::pos2(right, y - meta.size().y / 2.0), meta, quiet);
+    if row.problem {
+        right -= 9.0;
+        painter.circle_filled(egui::pos2(right, y), 3.0, DANGER);
+        right -= 3.0;
     }
     if row.star {
+        right -= 6.0;
         painter.text(
-            egui::pos2(x, y),
-            egui::Align2::LEFT_CENTER,
+            egui::pos2(right, y),
+            egui::Align2::RIGHT_CENTER,
             icon::STAR,
             icons(11.0),
             MENTION,
         );
-        x += 16.0;
+        right -= 11.0;
     }
-    let meta = painter.layout_no_wrap(row.meta.to_owned(), mono(FS_XS), TEXT_FAINT);
-    let meta_x = rect.right() - 8.0 - meta.size().x;
-    painter.galley(
-        egui::pos2(meta_x, y - meta.size().y / 2.0),
-        meta,
-        TEXT_FAINT,
-    );
     let color = mix(mix(TEXT_MUTED, TEXT, hover), TEXT_STRONG, lit);
     let name = painter.layout_no_wrap(row.name.to_owned(), FontId::proportional(FS_NAV), color);
-    let clip = egui::Rect::from_min_max(rect.left_top(), egui::pos2(meta_x - 8.0, rect.bottom()));
-    painter
-        .with_clip_rect(clip)
-        .galley(egui::pos2(x, y - name.size().y / 2.0), name, color);
+    let clip = egui::Rect::from_min_max(rect.left_top(), egui::pos2(right - 8.0, rect.bottom()));
+    painter.with_clip_rect(clip).galley(
+        egui::pos2(rect.left() + 26.0, y - name.size().y / 2.0),
+        name,
+        color,
+    );
     response
+}
+
+pub struct Heading<'a> {
+    // Names the heading's animations, as a row's key does.
+    pub key: egui::Id,
+    pub swatch: Color32,
+    pub name: &'a str,
+    pub count: usize,
+    pub open: bool,
+    // Lit like an active row. For a folded group that holds the selection.
+    pub on: bool,
+}
+
+// A 28px heading over a group of rows, with an arrowhead that tells whether the group is open.
+pub fn heading(ui: &mut Ui, heading: &Heading<'_>) -> Response {
+    let (rect, response) =
+        ui.allocate_exact_size(Vec2::new(ui.available_width(), 28.0), Sense::click());
+    if !ui.is_rect_visible(rect) {
+        return response;
+    }
+    let painter = ui.painter_at(rect);
+    let ctx = ui.ctx();
+    let key = heading.key;
+    let hover = motion::toggle(ctx, key.with("hover"), response.hovered(), motion::FAST);
+    let lit = motion::toggle(ctx, key.with("on"), heading.on, motion::STATE);
+    let open = motion::toggle(ctx, key.with("open"), heading.open, motion::STATE);
+    row_back(&painter, rect, hover, lit);
+    let y = rect.center().y;
+    let color = mix(mix(TEXT_MUTED, TEXT, hover), TEXT_STRONG, lit);
+    chevron(&painter, egui::pos2(rect.left() + 13.0, y), open, color);
+    painter.rect_filled(
+        egui::Rect::from_min_size(egui::pos2(rect.left() + 26.0, y - 4.0), Vec2::splat(8.0)),
+        CornerRadius::same(2),
+        heading.swatch,
+    );
+    let count = painter.layout_no_wrap(heading.count.to_string(), mono(FS_XS), TEXT_FAINT);
+    let right = rect.right() - 8.0 - count.size().x;
+    painter.galley(
+        egui::pos2(right, y - count.size().y / 2.0),
+        count,
+        TEXT_FAINT,
+    );
+    let name = painter.layout_no_wrap(heading.name.to_owned(), FontId::proportional(FS_SM), color);
+    let clip = egui::Rect::from_min_max(rect.left_top(), egui::pos2(right - 8.0, rect.bottom()));
+    painter.with_clip_rect(clip).galley(
+        egui::pos2(rect.left() + 42.0, y - name.size().y / 2.0),
+        name,
+        color,
+    );
+    response
+}
+
+// An arrowhead that points right at 0 and down at 1.
+fn chevron(painter: &egui::Painter, center: egui::Pos2, open: f32, color: Color32) {
+    let turn = egui::emath::Rot2::from_angle((open - 1.0) * std::f32::consts::FRAC_PI_2);
+    let points = [(-3.5, -1.75), (0.0, 1.75), (3.5, -1.75)]
+        .map(|(x, y)| center + turn * Vec2::new(x, y))
+        .to_vec();
+    painter.add(egui::Shape::line(points, Stroke::new(1.5, color)));
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum Mark {
+    Star,
+    Dot,
+}
+
+pub struct Chip<'a> {
+    pub mark: Mark,
+    pub text: &'a str,
+    pub count: usize,
+    pub on: bool,
+}
+
+// A small outlined switch with a count. One that is off and counts nothing can't be clicked.
+pub fn chip(ui: &mut Ui, chip: &Chip<'_>) -> Response {
+    const PAD: f32 = 9.0;
+    const GAP: f32 = 6.0;
+    let enabled = chip.on || chip.count > 0;
+    let painter = ui.painter().clone();
+    let text = painter.layout_no_wrap(chip.text.to_owned(), FontId::proportional(FS_SM), TEXT);
+    let count = painter.layout_no_wrap(chip.count.to_string(), mono(FS_XS), TEXT);
+    let mark = match chip.mark {
+        Mark::Star => 11.0,
+        Mark::Dot => 6.0,
+    };
+    let width = PAD + mark + GAP + text.size().x + GAP + count.size().x + PAD;
+    let sense = if enabled {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 24.0), sense);
+    if !ui.is_rect_visible(rect) {
+        return response;
+    }
+    let ctx = ui.ctx();
+    let id = response.id;
+    let hover = motion::toggle(
+        ctx,
+        id.with("hover"),
+        enabled && response.hovered(),
+        motion::FAST,
+    );
+    let lit = motion::toggle(ctx, id.with("on"), chip.on, motion::STATE);
+    let radius = CornerRadius::same(R);
+    painter.rect_filled(rect, radius, ACCENT.gamma_multiply(0.12 * lit));
+    let line = mix(
+        mix(LINE_STRONG, TEXT_MUTED, hover),
+        mix(LINE_STRONG, ACCENT, 0.4),
+        lit,
+    );
+    painter.rect_stroke(
+        rect,
+        radius,
+        Stroke::new(1.0, line),
+        egui::StrokeKind::Inside,
+    );
+    let fade = if enabled { 1.0 } else { 0.5 };
+    let y = rect.center().y;
+    let mut x = rect.left() + PAD;
+    match chip.mark {
+        Mark::Star => {
+            painter.text(
+                egui::pos2(x, y),
+                egui::Align2::LEFT_CENTER,
+                icon::STAR,
+                icons(11.0),
+                MENTION.gamma_multiply(fade),
+            );
+        }
+        Mark::Dot => {
+            painter.circle_filled(egui::pos2(x + 3.0, y), 3.0, DANGER.gamma_multiply(fade));
+        }
+    }
+    x += mark + GAP;
+    let ink = mix(mix(TEXT_MUTED, TEXT, hover), ACCENT, lit).gamma_multiply(fade);
+    painter.galley_with_override_text_color(
+        egui::pos2(x, y - text.size().y / 2.0),
+        text.clone(),
+        ink,
+    );
+    x += text.size().x + GAP;
+    let ink = mix(TEXT_FAINT, ACCENT, lit).gamma_multiply(fade);
+    painter.galley_with_override_text_color(egui::pos2(x, y - count.size().y / 2.0), count, ink);
+    response
+}
+
+// A plain-text button, for a choice that is seldom changed.
+pub fn quiet(ui: &mut Ui, text: &str) -> Response {
+    let galley = ui
+        .painter()
+        .layout_no_wrap(text.to_owned(), FontId::proportional(FS_SM), TEXT);
+    let size = Vec2::new(galley.size().x + 12.0, 24.0);
+    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+    if ui.is_rect_visible(rect) {
+        let id = response.id.with("hover");
+        let hover = motion::toggle(ui.ctx(), id, response.hovered(), motion::FAST);
+        let painter = ui.painter();
+        painter.rect_filled(rect, CornerRadius::same(R), SURFACE_3.gamma_multiply(hover));
+        painter.galley_with_override_text_color(
+            rect.center() - galley.size() / 2.0,
+            galley,
+            mix(TEXT_MUTED, TEXT_STRONG, hover),
+        );
+    }
+    response
+}
+
+// A key's name in a small outlined box that ends at `right`.
+pub fn key_cap(painter: &egui::Painter, right: egui::Pos2, key: &str) {
+    let galley = painter.layout_no_wrap(key.to_owned(), mono(FS_XS), TEXT_MUTED);
+    let size = Vec2::new(galley.size().x + 10.0, 18.0);
+    let rect = egui::Rect::from_min_size(right - Vec2::new(size.x, size.y / 2.0), size);
+    painter.rect_stroke(
+        rect,
+        CornerRadius::same(4),
+        Stroke::new(1.0, LINE_STRONG),
+        egui::StrokeKind::Inside,
+    );
+    painter.galley(rect.center() - galley.size() / 2.0, galley, TEXT_MUTED);
 }
 
 pub fn hairline(ui: &mut Ui) {
