@@ -4,7 +4,7 @@ How to set up and use Meteor Spawner. The [README](../../README.md) says what th
 
 | Page                                  | What it covers                                                 |
 | ------------------------------------- | -------------------------------------------------------------- |
-| [Getting started](getting-started.md) | What you need, building the app, and the folders it asks for   |
+| [Getting started](getting-started.md) | What you need, getting the app, and the folders it asks for    |
 | [Controls](controls.md)               | Every key and mouse action in one place                        |
 | [Finding regions](finding-regions.md) | The region list, its filter, and the marks for NM and problems |
 | [Drawing regions](drawing-regions.md) | Outlining a new region and picking its actor class             |

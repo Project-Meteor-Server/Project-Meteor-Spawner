@@ -29,7 +29,8 @@ what the server spawns.
   folder.
 - **Everywhere.** macOS, Windows and Linux, on x86-64 and arm64.
 
-To set it up and use it, read the [guide](docs/guide/README.md).
+Download it from the [releases](https://github.com/Project-Meteor-Server/Project-Meteor-Spawner/releases)
+page. To set it up and use it, read the [guide](docs/guide/README.md).
 
 ## Contributing
 

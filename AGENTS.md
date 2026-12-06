@@ -117,6 +117,7 @@ src/
                 collision shapes, textures, weather timelines and their curves, and the translator
                 from the game's Direct3D 9 shader programs to WGSL
 assets/         Fonts and the icon font with their licenses, and the app icon, built into the app
+packaging/      What a release wraps around the program: the macOS app's Info.plist
 ```
 
 ## Commands
