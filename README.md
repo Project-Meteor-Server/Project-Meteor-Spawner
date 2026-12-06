@@ -16,6 +16,10 @@ Open a zone, fly around it, outline spawn regions on the ground and save. The ap
 [Project Meteor](https://github.com/Project-Meteor-Server) loads from `Data/spawn_regions`, so what you draw is
 what the server spawns.
 
+<p align="center">
+  <img src="docs/images/editor.webp" alt="The editor with a region selected: the region list on the left, the zone in the middle with the region outlined on the ground, and the region's properties on the right" width="100%">
+</p>
+
 - **Native.** One Rust program built on `egui` and `wgpu`. No browser engine, no runtime to install.
 - **Small.** The release binary is under 6 MB. With a large zone open and drawn it uses about 230 MB of memory,
   and under 400 MB while it loads. An idle window uses no CPU.
@@ -139,6 +143,10 @@ you picked last, the ones in pools or the notorious monsters, and **Genus** to o
 `Down` move through the list, `Enter` or a double-click picks, `Tab` goes between the search and the filters,
 and `Esc` cancels.
 
+<p align="center">
+  <img src="docs/images/class-picker.webp" alt="The class picker: the filters on the left, the actor classes with their legacy spawn points and regions in the zone, and what the pick will do at the bottom" width="100%">
+</p>
+
 ### Edit a region
 
 | Do this                    | To                      |
@@ -157,6 +165,10 @@ holds how many monsters the region keeps up, their levels, **Frame** and **Delet
 The **Under cursor** card in the view's top right corner says what the pointer is on, with either tool: the
 place, what the navmesh has there (walkable ground, water, ground monsters keep off, or nothing), the region and
 its corner, and the nearest legacy spawn point.
+
+<p align="center">
+  <img src="docs/images/edit-region.webp" alt="A selected region in the 3D view: its corners and edge dots, the corner under the pointer naming itself, the bar at the bottom and the Under cursor card" width="640">
+</p>
 
 The panel on the right says what the selected region does in a sentence, then holds its name, class, how many
 monsters it keeps up, their levels, how long they take to come back, and its notorious monster lottery. A
