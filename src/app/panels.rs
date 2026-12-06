@@ -5,7 +5,10 @@ use crate::data::{ActorClass, Zone};
 use crate::regions::{polygon_area, Nm, Num, Region};
 use crate::theme::motion;
 use crate::theme::{self, icon};
-use egui::{Align, CornerRadius, Layout, Margin, RichText, Sense, Stroke, Ui, Vec2};
+use egui::{
+    Align, Color32, CornerRadius, FontId, Layout, Margin, Rect, RichText, Sense, Stroke,
+    StrokeKind, Ui, Vec2,
+};
 use std::path::Path;
 
 impl App {
@@ -84,29 +87,158 @@ impl App {
                 if save.on_hover_text(tip).clicked() {
                     self.save();
                 }
-                if self.dirty {
-                    let (dot, _) = ui.allocate_exact_size(Vec2::splat(6.0), Sense::hover());
-                    ui.painter().circle_filled(dot.center(), 3.0, theme::ACCENT);
+                if theme::icon_button(ui, icon::UNDO, false, !self.history.is_empty())
+                    .on_hover_text(format!("Undo ({MOD}Z)"))
+                    .clicked()
+                {
+                    self.undo();
                 }
-                let path = match (self.zone(), self.settings.regions_dir.is_empty()) {
-                    (Some(z), false) => Path::new(&self.settings.regions_dir)
-                        .join(z.region_file())
-                        .display()
-                        .to_string(),
-                    _ => String::new(),
-                };
-                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                    ui.add(
-                        egui::Label::new(
-                            RichText::new(path)
-                                .font(theme::mono(theme::FS_XS))
-                                .color(theme::TEXT_FAINT),
-                        )
-                        .truncate(),
-                    );
-                });
+                ui.with_layout(Layout::left_to_right(Align::Center), |ui| self.target(ui));
             });
         });
+    }
+
+    // Says where edits go: the file being written, and what is being drawn into it.
+    fn target(&self, ui: &mut Ui) {
+        let Some(zone) = self.zone() else { return };
+        let ctx = ui.ctx().clone();
+        let id = ui.scope_id().with("target");
+        let drawing = self.tool == Tool::Draw;
+        ui.multiply_opacity(motion::appear(&ctx, id, drawing, motion::STATE));
+        ui.spacing_mut().item_spacing.x = 6.0;
+        let class = self.picked_class().filter(|_| drawing);
+        if let Some(class) = class {
+            let (swatch, _) = ui.allocate_exact_size(Vec2::splat(8.0), Sense::hover());
+            let color = theme::class_color(class.id);
+            ui.painter()
+                .rect_filled(swatch, CornerRadius::same(2), color);
+        }
+        // It ends the line, so it can fade out without anything else moving.
+        let unsaved = motion::toggle(&ctx, id.with("unsaved"), self.dirty, motion::STATE);
+        let file = (!self.settings.regions_dir.is_empty()).then(|| zone.region_file());
+        let line = target_line(&Target {
+            file: file.as_deref(),
+            drawing: drawing.then(|| (class.map(|c| c.name.as_str()), self.draft.len())),
+            unsaved: unsaved > 0.0,
+        });
+        let mut job = egui::text::LayoutJob::default();
+        for (ink, text) in &line {
+            let plain = FontId::proportional(theme::FS_SM);
+            let (font_id, color) = match ink {
+                Ink::Quiet => (plain, theme::TEXT_MUTED),
+                Ink::Strong => (plain, theme::TEXT_STRONG),
+                Ink::File => (theme::mono(theme::FS_SM), theme::TEXT_STRONG),
+                Ink::Warn => (plain, theme::MENTION),
+                Ink::Unsaved => (plain, theme::MENTION.gamma_multiply(unsaved)),
+            };
+            let format = egui::TextFormat {
+                font_id,
+                color,
+                ..Default::default()
+            };
+            job.append(text, 0.0, format);
+        }
+        let hover = match &file {
+            Some(file) => Path::new(&self.settings.regions_dir)
+                .join(file)
+                .display()
+                .to_string(),
+            None => "Set it in Settings to save this zone's regions".to_owned(),
+        };
+        // The label's own hover text for cut-off text is off, so this one shows instead.
+        ui.add(
+            egui::Label::new(job)
+                .truncate()
+                .show_tooltip_when_elided(false),
+        )
+        .on_hover_text(hover);
+    }
+
+    // Tools on top, what the view shows at the bottom.
+    pub(super) fn rail(&mut self, ui: &mut Ui) {
+        let picked = self.picked_class().map(|c| c.name.clone());
+        let legacy = self.catalog.legacy.get(&self.zone_id).map_or(0, Vec::len);
+        ui.add_space(8.0);
+        ui.vertical_centered(|ui| {
+            ui.spacing_mut().item_spacing.y = 4.0;
+            let select = theme::RailButton {
+                glyph: icon::SELECT,
+                name: "Select",
+                key: "",
+                on: self.tool == Tool::Select,
+                enabled: true,
+                layer: false,
+            };
+            if theme::rail_button(ui, &select)
+                .on_hover_text("Select and edit regions")
+                .clicked()
+            {
+                self.set_tool(Tool::Select);
+            }
+            let draw = theme::RailButton {
+                glyph: icon::DRAW,
+                name: "Draw",
+                key: "R",
+                on: self.tool == Tool::Draw,
+                enabled: picked.is_some(),
+                layer: false,
+            };
+            let tip = picked.as_ref().map_or_else(
+                || DRAW_NEEDS_CLASS.to_owned(),
+                |name| format!("Draw a {name} region (R)"),
+            );
+            if theme::rail_button(ui, &draw).on_hover_text(tip).clicked() {
+                self.set_tool(Tool::Draw);
+            }
+            ui.with_layout(Layout::bottom_up(Align::Center), |ui| {
+                ui.add_space(8.0);
+                self.layers(ui, legacy);
+                theme::label(ui, "Show");
+            });
+        });
+    }
+
+    // Bottom up, so the last one added is on top.
+    fn layers(&mut self, ui: &mut Ui, legacy: usize) {
+        let button = theme::RailButton {
+            glyph: icon::LEGACY,
+            name: "Legacy",
+            key: "",
+            on: self.prefs.legacy && legacy > 0,
+            enabled: legacy > 0,
+            layer: true,
+        };
+        let tip = if legacy > 0 {
+            format!(
+                "Legacy spawn points ({legacy} in this zone; the selected region's own are white)"
+            )
+        } else {
+            "No legacy spawn points in this zone".to_owned()
+        };
+        if theme::rail_button(ui, &button).on_hover_text(tip).clicked() {
+            self.prefs.legacy = !self.prefs.legacy;
+            self.scene_stale = true;
+        }
+        let button = theme::RailButton {
+            glyph: icon::NAVMESH,
+            name: "Navmesh",
+            key: "",
+            on: self.prefs.navmesh && self.navmesh > 0,
+            enabled: self.navmesh > 0,
+            layer: true,
+        };
+        let tip = if self.navmesh > 0 {
+            format!(
+                "Where monsters can reach ({} triangles). Water is blue; red is ground the game \
+                 would draw a monster off, so monsters keep off it",
+                self.navmesh
+            )
+        } else {
+            "No navmesh for this zone yet".to_owned()
+        };
+        if theme::rail_button(ui, &button).on_hover_text(tip).clicked() {
+            self.prefs.navmesh = !self.prefs.navmesh;
+        }
     }
 
     pub(super) fn left_panel(&mut self, ui: &mut Ui) {
@@ -292,7 +424,9 @@ impl App {
             motion::STATE,
         );
         ui.multiply_opacity(shown);
-        region_title(ui, &region);
+        if region_title(ui, &region) {
+            self.frame_region(&region.id);
+        }
         theme::hairline(ui);
         egui::ScrollArea::vertical()
             .auto_shrink(false)
@@ -377,21 +511,20 @@ impl App {
         });
     }
 
+    // Key hints on the left, what last happened on the right.
     pub(super) fn statusbar(&self, ui: &mut Ui) {
         ui.horizontal_centered(|ui| {
             ui.add_space(12.0);
-            let status = if self.status.is_empty() {
-                "Ready"
-            } else {
-                &self.status
+            ui.spacing_mut().item_spacing.x = 16.0;
+            let now = Now {
+                loaded: self.doc.is_some(),
+                tool: self.tool,
+                draft_points: self.draft.len(),
+                selected_corners: self.selected_region().map(|r| r.polygon.len()),
+                class_picked: self.class_id.is_some(),
             };
-            // New text arrives bright, then settles.
-            let settled =
-                motion::appear(ui.ctx(), ui.scope_id().with("status"), status, motion::MOVE);
-            let color = theme::mix(theme::TEXT, theme::TEXT_FAINT, settled);
-            ui.add(
-                egui::Label::new(RichText::new(status).size(theme::FS_XS).color(color)).truncate(),
-            );
+            let room = ui.available_width() - STATUS_MIN;
+            key_hints(ui, &hints(&now), room);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.add_space(12.0);
                 if let Some(h) = self.hover.filter(|_| self.tool == Tool::Draw) {
@@ -401,9 +534,263 @@ impl App {
                             .color(theme::TEXT_FAINT),
                     );
                 }
+                let status = if self.status.is_empty() {
+                    "Ready"
+                } else {
+                    &self.status
+                };
+                // New text arrives bright, then settles.
+                let settled =
+                    motion::appear(ui.ctx(), ui.scope_id().with("status"), status, motion::MOVE);
+                let color = theme::mix(theme::TEXT, theme::TEXT_FAINT, settled);
+                let text = RichText::new(status).size(theme::FS_XS).color(color);
+                ui.add(egui::Label::new(text).truncate());
             });
         });
     }
+}
+
+// The status text keeps this much of the footer when the window is narrow.
+const STATUS_MIN: f32 = 260.0;
+const DRAW_NEEDS_CLASS: &str = "Pick an actor class to draw a region";
+
+// What a key or a mouse gesture does right now.
+#[derive(Clone, Copy, PartialEq, Debug)]
+struct Hint {
+    keys: &'static str,
+    does: &'static str,
+}
+
+const SELECT: Hint = Hint {
+    keys: "Click",
+    does: "selects a region",
+};
+const MOVE_CORNER: Hint = Hint {
+    keys: "Drag",
+    does: "moves a corner",
+};
+const MOVE_REGION: Hint = Hint {
+    keys: "Shift-drag",
+    does: "moves the region",
+};
+const ADD_CORNER: Hint = Hint {
+    keys: "Double-click",
+    does: "an edge to add a corner",
+};
+const REMOVE_CORNER: Hint = Hint {
+    keys: "Alt-click",
+    does: "removes a corner",
+};
+const FRAME: Hint = Hint {
+    keys: "F",
+    does: "frames the region",
+};
+const DESELECT: Hint = Hint {
+    keys: "Esc",
+    does: "deselects",
+};
+const DRAW: Hint = Hint {
+    keys: "R",
+    does: "draws a region",
+};
+const ADD_POINT: Hint = Hint {
+    keys: "Click",
+    does: "adds a point",
+};
+const CLOSE: Hint = Hint {
+    keys: "Enter",
+    does: "or the first point closes the region",
+};
+const TAKE_BACK: Hint = Hint {
+    keys: "Backspace",
+    does: "takes back the last point",
+};
+const START_OVER: Hint = Hint {
+    keys: "Esc",
+    does: "clears the points",
+};
+const STOP_DRAWING: Hint = Hint {
+    keys: "Esc",
+    does: "stops drawing",
+};
+
+// Every hint, in the order the footer shows them.
+const HINTS: [Hint; 13] = [
+    SELECT,
+    MOVE_CORNER,
+    MOVE_REGION,
+    ADD_CORNER,
+    REMOVE_CORNER,
+    FRAME,
+    DESELECT,
+    DRAW,
+    ADD_POINT,
+    CLOSE,
+    TAKE_BACK,
+    START_OVER,
+    STOP_DRAWING,
+];
+
+// What decides which keys do something.
+struct Now {
+    loaded: bool,
+    tool: Tool,
+    draft_points: usize,
+    selected_corners: Option<usize>,
+    class_picked: bool,
+}
+
+// The hints for this moment. Only keys that would do something are listed.
+fn hints(now: &Now) -> Vec<Hint> {
+    if !now.loaded {
+        return Vec::new();
+    }
+    let mut list = Vec::new();
+    match (now.tool, now.selected_corners) {
+        (Tool::Select, None) => list.push(SELECT),
+        (Tool::Select, Some(corners)) => {
+            list.extend([MOVE_CORNER, MOVE_REGION, ADD_CORNER]);
+            // A region keeps at least three corners.
+            if corners > 3 {
+                list.push(REMOVE_CORNER);
+            }
+            list.extend([FRAME, DESELECT]);
+        }
+        (Tool::Draw, _) => {
+            list.push(ADD_POINT);
+            if now.draft_points >= 3 {
+                list.push(CLOSE);
+            }
+            if now.draft_points > 0 {
+                list.extend([TAKE_BACK, START_OVER]);
+            } else {
+                list.push(STOP_DRAWING);
+            }
+        }
+    }
+    if now.tool == Tool::Select && now.class_picked {
+        list.push(DRAW);
+    }
+    list
+}
+
+// How many of the hints fit in `room`, from their widths and the gap between them.
+fn fitting(widths: &[f32], gap: f32, room: f32) -> usize {
+    let mut used = 0.0;
+    widths
+        .iter()
+        .take_while(|&&width| {
+            let fits = used + width <= room;
+            used += width + gap;
+            fits
+        })
+        .count()
+}
+
+// Paints the hints from left to right, as many as fit in `room`.
+fn key_hints(ui: &mut Ui, shown: &[Hint], room: f32) {
+    let id = ui.scope_id().with("hints");
+    let mut laid = Vec::new();
+    for hint in &HINTS {
+        let on = shown.contains(hint);
+        // Asked for every hint, so that one that was off fades in when it comes on.
+        let t = motion::toggle(ui.ctx(), id.with((hint.keys, hint.does)), on, motion::STATE);
+        if !on {
+            continue;
+        }
+        let ink = |color: Color32| color.gamma_multiply(t);
+        let keys = ui.painter().layout_no_wrap(
+            hint.keys.to_owned(),
+            theme::mono(theme::FS_XS),
+            ink(theme::TEXT_MUTED),
+        );
+        let does = ui.painter().layout_no_wrap(
+            hint.does.to_owned(),
+            FontId::proportional(theme::FS_XS),
+            ink(theme::TEXT_FAINT),
+        );
+        let cap = keys.size().x + 10.0;
+        laid.push((t, keys, does, cap));
+    }
+    let widths: Vec<f32> = laid
+        .iter()
+        .map(|(_, _, does, cap)| cap + 6.0 + does.size().x)
+        .collect();
+    let count = fitting(&widths, ui.spacing().item_spacing.x, room);
+    for ((t, keys, does, cap), width) in laid.into_iter().zip(widths).take(count) {
+        let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 18.0), Sense::hover());
+        let rect = rect.translate(Vec2::new(0.0, (1.0 - t) * motion::RISE));
+        let key = Rect::from_min_size(rect.min, Vec2::new(cap, rect.height()));
+        let painter = ui.painter();
+        painter.rect_stroke(
+            key,
+            CornerRadius::same(4),
+            Stroke::new(1.0, theme::LINE_STRONG.gamma_multiply(t)),
+            StrokeKind::Inside,
+        );
+        let at = key.center() - keys.size() / 2.0;
+        painter.galley(at, keys, theme::TEXT_MUTED);
+        let at = egui::pos2(key.right() + 6.0, rect.center().y - does.size().y / 2.0);
+        painter.galley(at, does, theme::TEXT_FAINT);
+    }
+}
+
+// How one run of the header line is drawn.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Ink {
+    Quiet,
+    Strong,
+    File,
+    Warn,
+    Unsaved,
+}
+
+struct Target<'a> {
+    // The region file's name. None when no regions folder is set.
+    file: Option<&'a str>,
+    // While the draw tool is on: the class being drawn, if one is picked, and the points placed.
+    drawing: Option<(Option<&'a str>, usize)>,
+    unsaved: bool,
+}
+
+// The header line, as runs of text. Changes not saved are always said, and said last.
+fn target_line(target: &Target<'_>) -> Vec<(Ink, String)> {
+    let mut line = Vec::new();
+    let mut add = |ink, text: &str| line.push((ink, text.to_owned()));
+    match target.drawing {
+        Some((class, points)) => {
+            add(Ink::Quiet, "Drawing a ");
+            if let Some(class) = class {
+                add(Ink::Strong, class);
+                add(Ink::Quiet, " ");
+            }
+            add(Ink::Quiet, "region");
+            if let Some(file) = target.file {
+                add(Ink::Quiet, " into ");
+                add(Ink::File, file);
+            }
+            add(Ink::Quiet, &format!(" · {}", points_text(points)));
+            if target.file.is_none() {
+                add(Ink::Warn, " · no regions folder set");
+            }
+        }
+        None => match target.file {
+            Some(file) => {
+                add(Ink::Quiet, "Writing to ");
+                add(Ink::File, file);
+            }
+            None => add(Ink::Warn, "No regions folder set"),
+        },
+    }
+    if target.unsaved {
+        add(Ink::Unsaved, " · changes not saved");
+    }
+    line
+}
+
+fn points_text(count: usize) -> String {
+    let plural = if count == 1 { "" } else { "s" };
+    format!("{count} point{plural}")
 }
 
 const HELP_CAMERA: &str =
@@ -428,19 +815,28 @@ fn number(ui: &mut Ui, text: &str, value: &mut u32, lo: u32, hi: u32) {
     });
 }
 
-fn region_title(ui: &mut Ui, region: &Region) {
+// The region's name, and a button that flies the camera to it. True when that was clicked.
+fn region_title(ui: &mut Ui, region: &Region) -> bool {
+    let mut frame = false;
     let size = Vec2::new(ui.available_width(), theme::HEADER_H);
-    ui.allocate_ui_with_layout(size, Layout::left_to_right(Align::Center), |ui| {
-        ui.add_space(12.0);
-        let (swatch, _) = ui.allocate_exact_size(Vec2::splat(8.0), Sense::hover());
-        let color = theme::class_color(region.actor_class_id);
-        ui.painter()
-            .rect_filled(swatch, CornerRadius::same(2), color);
-        let name = RichText::new(&region.name)
-            .color(theme::TEXT_STRONG)
-            .strong();
-        ui.add(egui::Label::new(name).truncate());
+    ui.allocate_ui_with_layout(size, Layout::right_to_left(Align::Center), |ui| {
+        ui.add_space(8.0);
+        frame = theme::icon_button(ui, icon::FRAME, false, true)
+            .on_hover_text("Frame selected region (F)")
+            .clicked();
+        ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+            ui.add_space(12.0);
+            let (swatch, _) = ui.allocate_exact_size(Vec2::splat(8.0), Sense::hover());
+            let color = theme::class_color(region.actor_class_id);
+            ui.painter()
+                .rect_filled(swatch, CornerRadius::same(2), color);
+            let name = RichText::new(&region.name)
+                .color(theme::TEXT_STRONG)
+                .strong();
+            ui.add(egui::Label::new(name).truncate());
+        });
     });
+    frame
 }
 
 fn lottery(ui: &mut Ui, edited: &mut Region, picked: Option<&ActorClass>) {
@@ -545,4 +941,235 @@ fn summary(ui: &mut Ui, region: &Region) -> bool {
     ui.add_space(4.0);
     let delete = egui::Button::new(RichText::new("Delete region").color(theme::DANGER));
     ui.add(delete).clicked()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn now(tool: Tool) -> Now {
+        Now {
+            loaded: true,
+            tool,
+            draft_points: 0,
+            selected_corners: None,
+            class_picked: false,
+        }
+    }
+
+    #[test]
+    fn nothing_is_hinted_before_a_zone_is_open() {
+        let closed = Now {
+            loaded: false,
+            selected_corners: Some(4),
+            class_picked: true,
+            ..now(Tool::Select)
+        };
+        assert!(hints(&closed).is_empty());
+    }
+
+    #[test]
+    fn r_is_hinted_only_when_there_is_a_class_to_draw() {
+        assert_eq!(hints(&now(Tool::Select)), [SELECT]);
+        let picked = Now {
+            class_picked: true,
+            ..now(Tool::Select)
+        };
+        assert_eq!(hints(&picked), [SELECT, DRAW]);
+    }
+
+    #[test]
+    fn a_triangle_is_not_offered_a_corner_to_remove() {
+        let with = |corners| {
+            hints(&Now {
+                selected_corners: Some(corners),
+                ..now(Tool::Select)
+            })
+        };
+        assert_eq!(
+            with(3),
+            [MOVE_CORNER, MOVE_REGION, ADD_CORNER, FRAME, DESELECT]
+        );
+        assert_eq!(
+            with(4),
+            [
+                MOVE_CORNER,
+                MOVE_REGION,
+                ADD_CORNER,
+                REMOVE_CORNER,
+                FRAME,
+                DESELECT
+            ]
+        );
+    }
+
+    #[test]
+    fn drawing_hints_follow_the_points_placed() {
+        let at = |draft_points| {
+            hints(&Now {
+                draft_points,
+                class_picked: true,
+                ..now(Tool::Draw)
+            })
+        };
+        assert_eq!(at(0), [ADD_POINT, STOP_DRAWING]);
+        assert_eq!(at(1), [ADD_POINT, TAKE_BACK, START_OVER]);
+        assert_eq!(at(2), at(1));
+        assert_eq!(at(3), [ADD_POINT, CLOSE, TAKE_BACK, START_OVER]);
+    }
+
+    #[test]
+    fn while_drawing_the_selection_and_the_class_change_nothing() {
+        let plain = hints(&now(Tool::Draw));
+        let busy = hints(&Now {
+            selected_corners: Some(5),
+            class_picked: true,
+            ..now(Tool::Draw)
+        });
+        assert_eq!(plain, [ADD_POINT, STOP_DRAWING]);
+        assert_eq!(busy, plain);
+    }
+
+    // The footer walks HINTS once, so a hint out of that order, or missing from it, would not show.
+    #[test]
+    fn hints_come_in_the_footers_order_with_no_key_twice() {
+        let mut seen = Vec::new();
+        for tool in [Tool::Select, Tool::Draw] {
+            for draft_points in 0..5 {
+                for selected_corners in [None, Some(3), Some(6)] {
+                    for class_picked in [false, true] {
+                        let list = hints(&Now {
+                            loaded: true,
+                            tool,
+                            draft_points,
+                            selected_corners,
+                            class_picked,
+                        });
+                        let places: Vec<usize> = list
+                            .iter()
+                            .map(|h| HINTS.iter().position(|k| k == h).expect("in HINTS"))
+                            .collect();
+                        assert!(places.windows(2).all(|w| w[0] < w[1]), "{list:?}");
+                        let mut keys: Vec<&str> = list.iter().map(|h| h.keys).collect();
+                        keys.sort_unstable();
+                        keys.dedup();
+                        assert_eq!(keys.len(), list.len(), "{list:?}");
+                        seen.extend(list);
+                    }
+                }
+            }
+        }
+        for hint in &HINTS {
+            assert!(seen.contains(hint), "{hint:?} never shows");
+        }
+    }
+
+    #[test]
+    fn hints_stop_at_the_first_that_does_not_fit() {
+        let widths = [100.0, 50.0, 30.0];
+        assert_eq!(fitting(&widths, 16.0, 500.0), 3);
+        assert_eq!(fitting(&widths, 16.0, 166.0), 2);
+        assert_eq!(fitting(&widths, 16.0, 165.0), 1);
+        // The third would fit on its own, but not after a gap in the row.
+        assert_eq!(fitting(&[100.0, 500.0, 30.0], 16.0, 200.0), 1);
+        assert_eq!(fitting(&widths, 16.0, 99.0), 0);
+        assert_eq!(fitting(&widths, 16.0, -40.0), 0);
+        assert_eq!(fitting(&[], 16.0, 500.0), 0);
+    }
+
+    fn said(target: &Target<'_>) -> String {
+        target_line(target)
+            .into_iter()
+            .map(|(_, text)| text)
+            .collect()
+    }
+
+    #[test]
+    fn the_header_names_the_file_being_written() {
+        let line = target_line(&Target {
+            file: Some("128_sea0Field01.json"),
+            drawing: None,
+            unsaved: false,
+        });
+        assert_eq!(
+            line,
+            [
+                (Ink::Quiet, "Writing to ".to_owned()),
+                (Ink::File, "128_sea0Field01.json".to_owned()),
+            ]
+        );
+    }
+
+    #[test]
+    fn the_header_says_what_is_being_drawn() {
+        let drawing = |class, points| {
+            said(&Target {
+                file: Some("128_sea0Field01.json"),
+                drawing: Some((class, points)),
+                unsaved: false,
+            })
+        };
+        assert_eq!(
+            drawing(Some("Glowfly"), 1),
+            "Drawing a Glowfly region into 128_sea0Field01.json · 1 point"
+        );
+        assert_eq!(
+            drawing(None, 0),
+            "Drawing a region into 128_sea0Field01.json · 0 points"
+        );
+    }
+
+    #[test]
+    fn changes_not_saved_are_said_last_whatever_else_shows() {
+        let targets = [
+            (Some("a.json"), None),
+            (Some("a.json"), Some((Some("Glowfly"), 2))),
+            (None, None),
+            (None, Some((None, 3))),
+        ];
+        for (file, drawing) in targets {
+            let saved = target_line(&Target {
+                file,
+                drawing,
+                unsaved: false,
+            });
+            let unsaved = target_line(&Target {
+                file,
+                drawing,
+                unsaved: true,
+            });
+            assert!(saved.iter().all(|(ink, _)| *ink != Ink::Unsaved));
+            assert_eq!(unsaved[..saved.len()], saved[..]);
+            assert_eq!(
+                unsaved[saved.len()..],
+                [(Ink::Unsaved, " · changes not saved".to_owned())]
+            );
+        }
+    }
+
+    #[test]
+    fn a_missing_regions_folder_is_a_warning() {
+        let line = |drawing| Target {
+            file: None,
+            drawing,
+            unsaved: false,
+        };
+        assert_eq!(
+            target_line(&line(None)),
+            [(Ink::Warn, "No regions folder set".to_owned())]
+        );
+        let drawing = line(Some((Some("Glowfly"), 2)));
+        assert_eq!(
+            said(&drawing),
+            "Drawing a Glowfly region · 2 points · no regions folder set"
+        );
+        assert_eq!(target_line(&drawing).last().map(|l| l.0), Some(Ink::Warn));
+    }
+
+    #[test]
+    fn a_lone_point_is_singular() {
+        assert_eq!(points_text(0), "0 points");
+        assert_eq!(points_text(1), "1 point");
+        assert_eq!(points_text(2), "2 points");
+    }
 }

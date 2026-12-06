@@ -72,8 +72,8 @@ src/
   app.rs        The editor: what is open and selected, loading, saving, undo, shortcuts
   app/
     scene.rs    Regions turned into fill, outlines, dots and labels for the 3D view
-    viewport.rs The 3D view: camera input, mouse editing, toolbar
-    panels.rs   Header, region and class lists, region properties, status bar
+    viewport.rs The 3D view: camera input, mouse editing
+    panels.rs   Header, tool and layer rail, region and class lists, region properties, footer
     dialogs.rs  Settings page and the confirm dialog
   settings.rs   The four folders: saved settings, SPAWNER_* environment variables, workspace defaults
   data.rs       Zone and actor class catalog, legacy spawn points and the navmesh's seeds, built from

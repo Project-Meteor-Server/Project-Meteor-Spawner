@@ -1062,6 +1062,18 @@ impl eframe::App for App {
                     );
                     self.statusbar(ui);
                 });
+            egui::Panel::left("rail")
+                .exact_size(theme::RAIL_W)
+                .resizable(false)
+                .frame(bar(theme::SURFACE_1))
+                .show(ui, |ui| {
+                    ui.painter().vline(
+                        ui.max_rect().right(),
+                        ui.max_rect().y_range(),
+                        Stroke::new(1.0, theme::LINE),
+                    );
+                    self.rail(ui);
+                });
             egui::Panel::left("left")
                 .default_size(272.0)
                 .size_range(220.0..=440.0)

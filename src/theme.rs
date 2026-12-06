@@ -36,6 +36,7 @@ pub const FS_SM: f32 = 12.5;
 pub const FS_NAV: f32 = 13.0;
 pub const FS_LG: f32 = 15.0;
 pub const HEADER_H: f32 = 44.0;
+pub const RAIL_W: f32 = 56.0;
 pub const R: u8 = 6;
 
 pub mod icon {
@@ -397,6 +398,92 @@ pub fn icon_button(ui: &mut Ui, glyph: &str, on: bool, enabled: bool) -> Respons
             glyph,
             icons(16.0 - press),
             color,
+        );
+    }
+    response
+}
+
+pub struct RailButton<'a> {
+    pub glyph: &'a str,
+    pub name: &'a str,
+    // The key that does the same, or "" when there is none.
+    pub key: &'a str,
+    pub on: bool,
+    pub enabled: bool,
+    // A layer that is shown gets an accent bar. The tool in use gets a fill.
+    pub layer: bool,
+}
+
+// A rail button: an icon over its name.
+pub fn rail_button(ui: &mut Ui, button: &RailButton<'_>) -> Response {
+    let sense = if button.enabled {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(44.0, 46.0), sense);
+    if !ui.is_rect_visible(rect) {
+        return response;
+    }
+    let ctx = ui.ctx();
+    let hover = motion::toggle(
+        ctx,
+        response.id.with("hover"),
+        button.enabled && response.hovered(),
+        motion::FAST,
+    );
+    let press = motion::toggle(
+        ctx,
+        response.id.with("press"),
+        response.is_pointer_button_down_on(),
+        motion::FAST,
+    );
+    let lit = motion::toggle(ctx, response.id.with("on"), button.on, motion::STATE);
+    let painter = ui.painter();
+    let fill = if button.layer { hover } else { hover.max(lit) };
+    painter.rect_filled(
+        rect.shrink(press),
+        CornerRadius::same(8),
+        SURFACE_3.gamma_multiply(fill),
+    );
+    let ink = if !button.enabled {
+        TEXT_GHOST.gamma_multiply(0.6)
+    } else if button.layer {
+        mix(mix(TEXT_FAINT, TEXT, hover), TEXT_STRONG, lit)
+    } else {
+        mix(mix(TEXT_MUTED, TEXT_STRONG, hover), ACCENT, lit)
+    };
+    if button.layer && lit > 0.0 {
+        let half = 5.0 * lit;
+        let bar = egui::Rect::from_min_max(
+            egui::pos2(rect.left(), rect.center().y - half),
+            egui::pos2(rect.left() + 2.0, rect.center().y + half),
+        );
+        painter.rect_filled(bar, CornerRadius::same(1), ACCENT);
+    }
+    let center = rect.center();
+    painter.text(
+        center - Vec2::new(0.0, 6.0),
+        egui::Align2::CENTER_CENTER,
+        button.glyph,
+        icons(17.0 - press),
+        ink,
+    );
+    painter.text(
+        center + Vec2::new(0.0, 13.0),
+        egui::Align2::CENTER_CENTER,
+        button.name,
+        FontId::proportional(10.0),
+        ink,
+    );
+    if !button.key.is_empty() {
+        let quiet = if button.enabled { TEXT_FAINT } else { ink };
+        painter.text(
+            rect.right_top() + Vec2::new(-5.0, 4.0),
+            egui::Align2::RIGHT_TOP,
+            button.key,
+            mono(9.0),
+            mix(quiet, ink, lit),
         );
     }
     response

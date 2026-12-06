@@ -1,21 +1,14 @@
 // The 3D view: camera input, mouse editing, and what floats over it.
 
-use super::{floating, loading_card, App, Drag, LabelKind, Tool, HANDLE_PX, MOD};
+use super::{loading_card, App, Drag, LabelKind, Tool, HANDLE_PX};
 use crate::camera::{Camera, Move};
 use crate::gfx::{Draw, Globals};
 use crate::ground::Ground;
 use crate::regions::{closest_on_segment, point_in_polygon, polygon_area, round2, Num};
-use crate::theme::{self, icon, motion};
+use crate::theme::{self, motion};
 use eframe::egui_wgpu;
-use egui::{Align2, CornerRadius, Key, Margin, Pos2, Rect, RichText, Sense, Stroke, Ui, Vec2};
+use egui::{CornerRadius, Key, Pos2, Rect, Sense, Stroke, Ui, Vec2};
 use glam::Vec3;
-
-const SELECT_TIP: &str = "Select: click a region. Drag a handle to move a point, Shift-drag to \
-                          move the region, double-click an edge to add a point, Alt-click a \
-                          handle to remove it.";
-const DRAW_NEEDS_CLASS: &str = "Pick an actor class to draw a region";
-const DRAW_KEYS: &str = "Click to add · Enter or first point closes · Backspace undoes a point · \
-                         Esc cancels";
 
 // Where the view sits in the window, for turning world points into window points and back.
 #[derive(Clone, Copy)]
@@ -77,19 +70,9 @@ impl App {
             self.paint_draft_preview(ui, view);
             self.paint_labels(ui, view);
         }
-        self.toolbar(ui, rect);
-        let ctx = ui.ctx().clone();
-        let drawing = motion::toggle(
-            &ctx,
-            ui.scope_id().with("drawing"),
-            self.tool == Tool::Draw,
-            motion::STATE,
-        );
-        if drawing > 0.0 {
-            self.draw_hint(ui, rect, drawing);
-        }
+        self.paint_speed(ui, rect);
         let loading = motion::toggle(
-            &ctx,
+            ui.ctx(),
             ui.scope_id().with("loading-shown"),
             self.loading.is_some(),
             motion::STATE,
@@ -401,92 +384,15 @@ impl App {
         }
     }
 
-    fn toolbar(&mut self, ui: &Ui, rect: Rect) {
-        egui::Area::new(ui.scope_id().with("toolbar"))
-            .order(egui::Order::Foreground)
-            .pivot(Align2::CENTER_TOP)
-            .fixed_pos(egui::pos2(rect.center().x, rect.top() + 12.0))
-            .show(ui.ctx(), |ui| {
-                floating().inner_margin(Margin::same(4)).show(ui, |ui| {
-                    ui.spacing_mut().item_spacing.x = 2.0;
-                    ui.horizontal(|ui| self.toolbar_buttons(ui));
-                });
-            });
-    }
-
-    fn toolbar_buttons(&mut self, ui: &mut Ui) {
-        let divider = |ui: &mut Ui| {
-            let (r, _) = ui.allocate_exact_size(Vec2::new(9.0, 28.0), Sense::hover());
-            let stroke = Stroke::new(1.0, theme::LINE_STRONG);
-            ui.painter()
-                .vline(r.center().x, r.y_range().shrink(6.0), stroke);
-        };
-        let picked = self.picked_class().map(|c| c.name.clone());
-
-        if theme::icon_button(ui, icon::SELECT, self.tool == Tool::Select, true)
-            .on_hover_text(SELECT_TIP)
-            .clicked()
-        {
-            self.set_tool(Tool::Select);
-        }
-        let tip = picked.as_ref().map_or_else(
-            || DRAW_NEEDS_CLASS.to_owned(),
-            |name| format!("Draw a {name} region (R)"),
-        );
-        if theme::icon_button(ui, icon::DRAW, self.tool == Tool::Draw, picked.is_some())
-            .on_hover_text(tip)
-            .on_disabled_hover_text(DRAW_NEEDS_CLASS)
-            .clicked()
-        {
-            self.set_tool(Tool::Draw);
-        }
-        divider(ui);
-        if theme::icon_button(ui, icon::UNDO, false, !self.history.is_empty())
-            .on_hover_text(format!("Undo ({MOD}Z)"))
-            .clicked()
-        {
-            self.undo();
-        }
-        if theme::icon_button(ui, icon::FRAME, false, self.selected.is_some())
-            .on_hover_text("Frame selected region (F)")
-            .clicked()
-        {
-            if let Some(id) = self.selected.clone() {
-                self.frame_region(&id);
-            }
-        }
-        divider(ui);
-        let legacy = self.catalog.legacy.get(&self.zone_id).map_or(0, Vec::len);
-        let tip = format!(
-            "Legacy spawn points ({legacy} in this zone; the selected region's own are white)"
-        );
-        if theme::icon_button(ui, icon::LEGACY, self.prefs.legacy, legacy > 0)
-            .on_hover_text(tip)
-            .on_disabled_hover_text("No legacy spawn points in this zone")
-            .clicked()
-        {
-            self.prefs.legacy = !self.prefs.legacy;
-            self.scene_stale = true;
-        }
-        let tip = format!(
-            "Where monsters can reach ({} triangles). Water is blue; red is ground the game \
-             would draw a monster off, so monsters keep off it",
-            self.navmesh
-        );
-        if theme::icon_button(ui, icon::NAVMESH, self.prefs.navmesh, self.navmesh > 0)
-            .on_hover_text(tip)
-            .on_disabled_hover_text("No navmesh for this zone yet")
-            .clicked()
-        {
-            self.prefs.navmesh = !self.prefs.navmesh;
-        }
-        divider(ui);
-        ui.label(
-            RichText::new(format!("speed {}", self.camera.speed.round()))
-                .font(theme::mono(theme::FS_XS))
-                .color(theme::TEXT_FAINT),
-        );
-        ui.add_space(4.0);
+    // The fly speed, which the wheel changes.
+    fn paint_speed(&self, ui: &Ui, rect: Rect) {
+        let painter = ui.painter_at(rect);
+        let text = format!("speed {}", self.camera.speed.round());
+        let galley = painter.layout_no_wrap(text, theme::mono(theme::FS_XS), theme::TEXT_MUTED);
+        let size = galley.size() + Vec2::new(12.0, 6.0);
+        let chip = Rect::from_min_size(rect.min + Vec2::splat(12.0), size);
+        painter.rect_filled(chip, CornerRadius::same(4), theme::LABEL_BG);
+        painter.galley(chip.min + Vec2::new(6.0, 3.0), galley, theme::TEXT_MUTED);
     }
 
     pub(super) fn set_tool(&mut self, tool: Tool) {
@@ -495,32 +401,5 @@ impl App {
         }
         self.tool = tool;
         self.scene_stale = true;
-    }
-
-    fn draw_hint(&self, ui: &Ui, rect: Rect, shown: f32) {
-        let name = self.picked_class().map_or("", |c| c.name.as_str());
-        let n = self.draft.len();
-        let plural = if n == 1 { "" } else { "s" };
-        let styled = |t: String, color| RichText::new(t).size(theme::FS_SM).color(color);
-        egui::Area::new(ui.scope_id().with("draw-hint"))
-            .order(egui::Order::Foreground)
-            .pivot(Align2::CENTER_BOTTOM)
-            .fixed_pos(egui::pos2(
-                rect.center().x,
-                rect.bottom() - 12.0 + (1.0 - shown) * motion::RISE,
-            ))
-            .show(ui.ctx(), |ui| {
-                ui.multiply_opacity(shown);
-                let frame = floating().inner_margin(Margin::symmetric(12, 6));
-                frame.show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 4.0;
-                        ui.label(styled("Drawing".into(), theme::TEXT_MUTED));
-                        ui.label(styled(name.into(), theme::MENTION));
-                        let keys = format!(": {n} point{plural}. {DRAW_KEYS}");
-                        ui.label(styled(keys, theme::TEXT_MUTED));
-                    });
-                });
-            });
     }
 }

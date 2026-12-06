@@ -131,8 +131,9 @@ The app asks before it throws away changes you have not saved.
 
 ### Other things
 
-- **Legacy spawn points:** the toolbar can show the spawn points from Meteor's database, to draw regions around.
-- **Navmesh:** the toolbar can show where monsters can reach. The app builds it from the zone's collision the
+- **Legacy spawn points:** the rail on the left can show the spawn points from Meteor's database, to draw
+  regions around.
+- **Navmesh:** the rail can show where monsters can reach. The app builds it from the zone's collision the
   way the server's navmesh tools (navgen) do, as the last step of loading a zone: doors stand open, tiles
   join, drops off ledges lead one way, and ground no spawn point, npc or zone crossing reaches is left out.
   Walkable water shows in blue, and ground the game would draw a monster off (a cave roof, deep water) in
